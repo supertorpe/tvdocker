@@ -18,7 +18,7 @@ type TaskRx = tokio::sync::mpsc::UnboundedReceiver<TaskReq>;
 fn start() -> (Program, HeadlessHandle, Rc<RefCell<AppCore>>, TaskRx) {
     let h = common::app_start(|core| {
         core.borrow_mut()
-            .apply(AppMsg::Containers(vec![container("id-a", "webalpha")]));
+            .apply(AppMsg::Containers { dgen: u64::MAX, list: vec![container("id-a", "webalpha")] });
     });
     (h.program, h.screen, h.core, h.task_rx)
 }
@@ -141,12 +141,12 @@ fn tab_switches_which_pane_the_scroll_keys_reach() {
         .map(|i| format!("p{i:02}"))
         .collect::<Vec<_>>()
         .join("\n");
-    core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+    core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
         id: id.clone(),
         run,
         text: analysis,
     });
-    core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook {
+    core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook { dgen: u64::MAX,
         id,
         run,
         text: playbook,
@@ -246,19 +246,19 @@ fn a_failed_run_reports_in_the_ui_not_a_dialog() {
         .map(|i| format!("p{i:02}"))
         .collect::<Vec<_>>()
         .join("\n");
-    core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+    core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
         id: id.clone(),
         run,
         text: analysis,
     });
-    core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook {
+    core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook { dgen: u64::MAX,
         id: id.clone(),
         run,
         text: playbook,
     });
 
     // The worker reports a failure; §10 keeps it out of a message box.
-    core.borrow_mut().apply(AppMsg::DiagnosticsError {
+    core.borrow_mut().apply(AppMsg::DiagnosticsError { dgen: u64::MAX,
         id,
         run,
         message: "collect id-a: no such container".into(),

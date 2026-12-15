@@ -29,6 +29,7 @@ pub fn spawn_task_worker(
 ) {
     tokio::spawn(async move {
         while let Some(req) = tasks.recv().await {
+            let dgen = client::generation();
             match req {
                 TaskReq::Inspect { id } => {
                     let outcome: anyhow::Result<crate::domain::docker::details::Details> =
@@ -37,7 +38,8 @@ pub fn spawn_task_worker(
                             Err(e) => Err(e),
                         };
                     let what = format!("inspect {id}");
-                    report(&app_tx, &what, outcome, |details| AppMsg::Details {
+                    report(&app_tx, &what, outcome, dgen, |dgen, details| AppMsg::Details {
+                        dgen,
                         id,
                         details,
                     })
@@ -45,12 +47,12 @@ pub fn spawn_task_worker(
                 }
                 TaskReq::RemoveContainer { id } => {
                     let outcome = remove(&id).await;
-                    finish(&app_tx, &action_tx, outcome, &format!("remove {id}")).await;
+                    finish(&app_tx, &action_tx, outcome, &format!("remove {id}"), dgen).await;
                 }
                 TaskReq::SetContainerState { id, start } => {
                     let outcome = set_state(&id, start).await;
                     let what = if start { "start" } else { "stop" };
-                    finish(&app_tx, &action_tx, outcome, &format!("{what} {id}")).await;
+                    finish(&app_tx, &action_tx, outcome, &format!("{what} {id}"), dgen).await;
                 }
                 TaskReq::RemoveImage { id } => {
                     let outcome = async {
@@ -58,7 +60,7 @@ pub fn spawn_task_worker(
                         super::images::remove_image(&docker, &id).await
                     }
                     .await;
-                    finish(&app_tx, &action_tx, outcome, &format!("remove image {id}")).await;
+                    finish(&app_tx, &action_tx, outcome, &format!("remove image {id}"), dgen).await;
                 }
                 TaskReq::RemoveNetwork { id } => {
                     let outcome = async {
@@ -71,6 +73,7 @@ pub fn spawn_task_worker(
                         &action_tx,
                         outcome,
                         &format!("remove network {id}"),
+                        dgen,
                     )
                     .await;
                 }
@@ -85,6 +88,7 @@ pub fn spawn_task_worker(
                         &action_tx,
                         outcome,
                         &format!("remove volume {name}"),
+                        dgen,
                     )
                     .await;
                 }
@@ -94,8 +98,11 @@ pub fn spawn_task_worker(
                         super::images::remove_dangling_images(&docker).await
                     }
                     .await;
-                    if report(&app_tx, "remove dangling", outcome, |count| {
-                        AppMsg::Status(format!("Removed {count} dangling images"))
+                    if report(&app_tx, "remove dangling", outcome, dgen, |dgen, count| {
+                        AppMsg::Status {
+                            dgen,
+                            message: format!("Removed {count} dangling images"),
+                        }
                     })
                     .await
                     {
@@ -108,8 +115,11 @@ pub fn spawn_task_worker(
                         super::images::prune_unused_images(&docker).await
                     }
                     .await;
-                    if report(&app_tx, "prune images", outcome, |(count, space)| {
-                        AppMsg::Status(super::images::prune_status_line(count, space))
+                    if report(&app_tx, "prune images", outcome, dgen, |dgen, (count, space)| {
+                        AppMsg::Status {
+                            dgen,
+                            message: super::images::prune_status_line(count, space),
+                        }
                     })
                     .await
                     {
@@ -134,6 +144,7 @@ pub fn spawn_task_worker(
                         &action_tx,
                         outcome,
                         &format!("run container from {}", opts.image),
+                        dgen,
                     )
                     .await;
                 }
@@ -141,7 +152,7 @@ pub fn spawn_task_worker(
                     spawn_logs(app_tx.clone(), id, stop);
                 }
                 TaskReq::StartDiagnostics { id, run, config } => {
-                    spawn_diagnostics(app_tx.clone(), id, run, config);
+                    spawn_diagnostics(app_tx.clone(), id, run, config, dgen);
                 }
                 TaskReq::StartShell {
                     id,
@@ -155,12 +166,13 @@ pub fn spawn_task_worker(
                     shell::spawn_shell(id, shell, user, workdir, out_tx, input_rx, resize_rx);
                 }
                 TaskReq::UpdateInstall { version, url } => {
-                    spawn_install(app_tx.clone(), version, url);
+                    spawn_install(app_tx.clone(), version, url, dgen);
                 }
                 TaskReq::ExplorerList { key, target, path } => {
                     let outcome = list_for(&target, &path).await;
                     let what = format!("list {path}");
-                    report(&app_tx, &what, outcome, |entries| AppMsg::ExplorerDir {
+                    report(&app_tx, &what, outcome, dgen, |dgen, entries| AppMsg::ExplorerDir {
+                        dgen,
                         key,
                         target,
                         path,
@@ -177,7 +189,7 @@ pub fn spawn_task_worker(
                 } => {
                     let outcome = copy_for(&target, to_container, &items, &dst).await;
                     let relist = copy_relist_target(&target, to_container);
-                    finish_explorer(&app_tx, &action_tx, outcome, &key, &relist, dst, "copy").await;
+                    finish_explorer(&app_tx, &action_tx, outcome, &key, &relist, dst, "copy", dgen).await;
                 }
                 TaskReq::ExplorerDelete { key, target, paths } => {
                     let outcome = mutate_for(&target, paths.clone(), true).await;
@@ -189,6 +201,7 @@ pub fn spawn_task_worker(
                         &target,
                         parent_of(&paths),
                         "delete",
+                        dgen,
                     )
                     .await;
                 }
@@ -207,6 +220,7 @@ pub fn spawn_task_worker(
                         &target,
                         parent_of(&[path]),
                         "create",
+                        dgen,
                     )
                     .await;
                 }
@@ -225,16 +239,17 @@ pub fn spawn_task_worker(
                         &target,
                         parent_of(&[old]),
                         "rename",
+                        dgen,
                     )
                     .await;
                 }
-                TaskReq::RemoveVolumeHelper { name } => {
-                    if let Ok(docker) = client::connect() {
+                TaskReq::RemoveVolumeHelper { name, daemon } => {
+                    if let Ok(docker) = client::connect_to(&daemon) {
                         let _ = super::explorer::remove_volume_helper(&docker, &name).await;
                     }
                 }
-                TaskReq::RemoveImageHelper { image } => {
-                    if let Ok(docker) = client::connect() {
+                TaskReq::RemoveImageHelper { image, daemon } => {
+                    if let Ok(docker) = client::connect_to(&daemon) {
                         let _ = super::explorer::remove_image_helper(&docker, &image).await;
                     }
                 }
@@ -244,10 +259,12 @@ pub fn spawn_task_worker(
                     // it) — [`poller::offer`]'s documented contract.
                     let ptx = app_tx.clone();
                     let pkey = key.clone();
+                    let progress_dgen = dgen;
                     let outcome = super::layers::fetch(&image, move |bytes| {
                         let _ = super::poller::offer(
                             &ptx,
                             AppMsg::LayerProgress {
+                                dgen: progress_dgen,
                                 key: pkey.clone(),
                                 bytes,
                             },
@@ -258,6 +275,7 @@ pub fn spawn_task_worker(
                         Ok(analysis) => {
                             let _ = app_tx
                                 .send(AppMsg::ImageLayers {
+                                    dgen,
                                     key,
                                     analysis: Box::new(analysis),
                                 })
@@ -265,7 +283,10 @@ pub fn spawn_task_worker(
                         }
                         Err(err) => {
                             let _ = app_tx
-                                .send(AppMsg::TaskError(format!("layers {image}: {err}")))
+                                .send(AppMsg::TaskError {
+                                    dgen,
+                                    message: format!("layers {image}: {err}"),
+                                })
                                 .await;
                         }
                     }
@@ -314,15 +335,21 @@ async fn report<T>(
     app_tx: &Sender<AppMsg>,
     what: &str,
     outcome: anyhow::Result<T>,
-    ok: impl FnOnce(T) -> AppMsg,
+    dgen: u64,
+    ok: impl FnOnce(u64, T) -> AppMsg,
 ) -> bool {
     match outcome {
         Ok(value) => {
-            let _ = app_tx.send(ok(value)).await;
+            let _ = app_tx.send(ok(dgen, value)).await;
             true
         }
         Err(e) => {
-            let _ = app_tx.send(AppMsg::TaskError(format!("{what}: {e}"))).await;
+            let _ = app_tx
+                .send(AppMsg::TaskError {
+                    dgen,
+                    message: format!("{what}: {e}"),
+                })
+                .await;
             false
         }
     }
@@ -333,13 +360,19 @@ async fn finish(
     action_tx: &ActionSender<ActionReq>,
     outcome: anyhow::Result<()>,
     what: &str,
+    dgen: u64,
 ) {
     match outcome {
         Ok(()) => {
             let _ = action_tx.send(ActionReq::PollNow);
         }
         Err(e) => {
-            let _ = app_tx.send(AppMsg::TaskError(format!("{what}: {e}"))).await;
+            let _ = app_tx
+                .send(AppMsg::TaskError {
+                    dgen,
+                    message: format!("{what}: {e}"),
+                })
+                .await;
         }
     }
 }
@@ -564,14 +597,21 @@ async fn finish_explorer(
     relist_target: &crate::core::ExplorerTarget,
     relist_path: String,
     what: &str,
+    dgen: u64,
 ) {
     match outcome {
         Ok(()) => {
-            let _ = app_tx.send(AppMsg::Status(format!("{what} ok"))).await;
+            let _ = app_tx
+                .send(AppMsg::Status {
+                    dgen,
+                    message: format!("{what} ok"),
+                })
+                .await;
             let _ = action_tx.send(ActionReq::PollNow);
             if let Ok(entries) = list_for(relist_target, &relist_path).await {
                 let _ = app_tx
                     .send(AppMsg::ExplorerDir {
+                        dgen,
                         key: key.to_string(),
                         target: relist_target.clone(),
                         path: relist_path,
@@ -581,7 +621,12 @@ async fn finish_explorer(
             }
         }
         Err(e) => {
-            let _ = app_tx.send(AppMsg::TaskError(format!("{what}: {e}"))).await;
+            let _ = app_tx
+                .send(AppMsg::TaskError {
+                    dgen,
+                    message: format!("{what}: {e}"),
+                })
+                .await;
         }
     }
 }
@@ -663,7 +708,7 @@ fn spawn_logs(app_tx: Sender<AppMsg>, id: String, stop: Arc<AtomicBool>) {
 /// the LLM, stream the phases as `AppMsg`s. Detached (`spawn_logs`
 /// precedent) so a slow provider never blocks the single task loop.
 /// Every message echoes `run`, so `AppCore::apply` can drop a stale run.
-fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmConfig) {
+fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmConfig, dgen: u64) {
     tokio::spawn(async move {
         // Collect (read-only): inspect + tail-100 logs + one sample.
         let outcome = async {
@@ -676,13 +721,14 @@ fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmCo
             Err(e) => {
                 let message = format!("collect {id}: {e}");
                 let _ = app_tx
-                    .send(AppMsg::DiagnosticsError { id, run, message })
+                    .send(AppMsg::DiagnosticsError { dgen, id, run, message })
                     .await;
                 return;
             }
         };
         let _ = app_tx
             .send(AppMsg::DiagnosticsPhase {
+                dgen,
                 id: id.clone(),
                 run,
                 phase: DiagnosticsPhase::Analyzing,
@@ -692,6 +738,7 @@ fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmCo
             Ok((analysis, playbook)) => {
                 let _ = app_tx
                     .send(AppMsg::DiagnosticsAnalysis {
+                        dgen,
                         id: id.clone(),
                         run,
                         text: analysis,
@@ -699,17 +746,20 @@ fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmCo
                     .await;
                 let _ = app_tx
                     .send(AppMsg::DiagnosticsPlaybook {
+                        dgen,
                         id: id.clone(),
                         run,
                         text: playbook,
                     })
                     .await;
-                let _ = app_tx.send(AppMsg::DiagnosticsDone { id, run }).await;
+                let _ = app_tx
+                    .send(AppMsg::DiagnosticsDone { dgen, id, run })
+                    .await;
             }
             Err(e) => {
                 let message = format!("diagnose {id}: {e}");
                 let _ = app_tx
-                    .send(AppMsg::DiagnosticsError { id, run, message })
+                    .send(AppMsg::DiagnosticsError { dgen, id, run, message })
                     .await;
             }
         }
@@ -719,7 +769,7 @@ fn spawn_diagnostics(app_tx: Sender<AppMsg>, id: String, run: u64, config: LlmCo
 /// Download + swap the running binary, reporting through the status
 /// latch — the download/extract/swap runs on the blocking pool so the
 /// UI never freezes mid-install.
-fn spawn_install(app_tx: Sender<AppMsg>, version: String, url: String) {
+fn spawn_install(app_tx: Sender<AppMsg>, version: String, url: String, dgen: u64) {
     let announced = version.clone();
     tokio::spawn(async move {
         let joined = tokio::task::spawn_blocking(move || {
@@ -731,8 +781,14 @@ fn spawn_install(app_tx: Sender<AppMsg>, version: String, url: String) {
             Err(join) => Err(anyhow::anyhow!("update task: {join}")),
         };
         let msg = match outcome {
-            Ok(()) => AppMsg::Status(crate::domain::update::install_done_text(&announced)),
-            Err(e) => AppMsg::TaskError(crate::domain::update::install_failed_text(&e)),
+            Ok(()) => AppMsg::Status {
+                dgen,
+                message: crate::domain::update::install_done_text(&announced),
+            },
+            Err(e) => AppMsg::TaskError {
+                dgen,
+                message: crate::domain::update::install_failed_text(&e),
+            },
         };
         let _ = app_tx.send(msg).await;
     });
@@ -796,7 +852,7 @@ mod tests {
             .expect("worker answered")
             .expect("channel open");
         assert!(
-            matches!(msg, AppMsg::TaskError(_)),
+            matches!(msg, AppMsg::TaskError { .. }),
             "§10: background errors are messages, not modals: {msg:?}"
         );
     }
@@ -815,7 +871,7 @@ mod tests {
             .expect("worker answered")
             .expect("channel open");
         assert!(
-            matches!(msg, AppMsg::TaskError(_)),
+            matches!(msg, AppMsg::TaskError { .. }),
             "§10: a background failure is a message, not a modal: {msg:?}"
         );
     }
@@ -837,7 +893,7 @@ mod tests {
             .expect("worker answered")
             .expect("channel open");
         match msg {
-            AppMsg::TaskError(text) => {
+            AppMsg::TaskError { message: text, .. } => {
                 assert!(text.contains("Update failed"), "{text}");
                 assert!(text.contains("127.0.0.1:9"), "the URL: {text}");
             }
@@ -857,7 +913,7 @@ mod tests {
             .await
             .expect("worker answered")
             .expect("channel open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "failure: {msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "failure: {msg:?}");
         assert!(
             action_rx.try_recv().is_err(),
             "PollNow is for SUCCESS only — no pointless refresh on failure"
@@ -876,7 +932,7 @@ mod tests {
             .await
             .expect("worker answered")
             .expect("channel open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
         assert!(
             action_rx.try_recv().is_err(),
             "failure must NOT request a poll"
@@ -895,7 +951,7 @@ mod tests {
             .await
             .expect("answered")
             .expect("open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
         task_tx
             .send(TaskReq::RemoveVolume {
                 name: "tvdocker-no-such-vol".into(),
@@ -905,7 +961,7 @@ mod tests {
             .await
             .expect("answered")
             .expect("open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
     }
 
     #[tokio::test]
@@ -923,7 +979,7 @@ mod tests {
             .await
             .expect("answered")
             .expect("open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
     }
 
     #[tokio::test]
@@ -1098,7 +1154,7 @@ mod tests {
             .await
             .expect("answered")
             .expect("open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
     }
 
     #[tokio::test]
@@ -1115,7 +1171,7 @@ mod tests {
             .await
             .expect("answered")
             .expect("open");
-        assert!(matches!(msg, AppMsg::TaskError(_)), "{msg:?}");
+        assert!(matches!(msg, AppMsg::TaskError { .. }), "{msg:?}");
     }
 
     #[tokio::test]
@@ -1195,7 +1251,7 @@ mod tests {
             .expect("worker answered")
             .expect("channel open");
         match msg {
-            AppMsg::DiagnosticsError { id, run, message } => {
+            AppMsg::DiagnosticsError { id, run, message, .. } => {
                 assert_eq!(id, "tvdocker-no-such-container");
                 assert_eq!(run, 7, "the run id is echoed back");
                 assert!(!message.is_empty());
@@ -1234,7 +1290,7 @@ mod tests {
                 .expect("open");
             match msg {
                 AppMsg::DiagnosticsError { .. } => saw_diagnostics = true,
-                AppMsg::TaskError(_) => saw_inspect = true,
+                AppMsg::TaskError { .. } => saw_inspect = true,
                 other => panic!("unexpected: {other:?}"),
             }
         }
@@ -1259,6 +1315,7 @@ mod tests {
                 "tvdocker-no-such-container".into(),
                 3,
                 LlmConfig::default(),
+                0,
             );
             // No yield has happened yet, so the spawned task cannot have run.
             assert!(

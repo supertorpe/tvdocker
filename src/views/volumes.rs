@@ -115,7 +115,7 @@ mod tests {
         );
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(crate::core::AppMsg::Volumes(vec![v]));
+            .apply(crate::core::AppMsg::Volumes { dgen: u64::MAX, list: vec![v] });
         assert_eq!(
             sort_keys(&core.borrow()),
             vec![(2, vec![SortKey::Num(1_500_000.0)])],

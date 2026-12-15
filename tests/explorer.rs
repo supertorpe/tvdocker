@@ -27,7 +27,7 @@ fn volume(name: &str) -> VolumeEntry {
 fn start() -> (Program, HeadlessHandle, Rc<RefCell<AppCore>>, TaskRx) {
     let h = common::app_start(|core| {
         core.borrow_mut()
-            .apply(AppMsg::Containers(vec![container("id-a", "webalpha")]));
+            .apply(AppMsg::Containers { dgen: u64::MAX, list: vec![container("id-a", "webalpha")] });
     });
     (h.program, h.screen, h.core, h.task_rx)
 }
@@ -70,7 +70,7 @@ fn explorer_opens_from_the_containers_menu_and_lists_both_sides() {
 fn volumes_enter_opens_the_volume_explorer() {
     let (mut program, screen, core, mut task_rx) = start();
     core.borrow_mut()
-        .apply(AppMsg::Volumes(vec![volume("data")]));
+        .apply(AppMsg::Volumes { dgen: u64::MAX, list: vec![volume("data")] });
     screen.push_event(Event::Command(app::CMD_OPEN_VOLUMES));
     pump(&mut program, 10); // the volumes def lands late (the nested upstream
     // Table queues focus/broadcast events, so the
@@ -101,7 +101,7 @@ fn explorer_del_confirm_queues_the_task_only_on_yes() {
     pump(&mut program, 4);
     while task_rx.try_recv().is_ok() {} // drain the two build requests
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Host,
         path: home,
@@ -144,7 +144,7 @@ fn explorer_opens_with_the_host_table_focused() {
     pump(&mut program, 4);
     while task_rx.try_recv().is_ok() {} // drain the two build requests
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Host,
         path: home.clone(),
@@ -210,7 +210,7 @@ fn a_click_on_the_inactive_panel_activates_it() {
     while task_rx.try_recv().is_ok() {} // drain the two build requests
 
     // Give the right-hand (container) panel a distinctive directory.
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Container("id-a".into()),
         path: "/".into(),
@@ -264,7 +264,7 @@ fn a_double_click_opens_the_directory() {
     pump(&mut program, 4);
     while task_rx.try_recv().is_ok() {} // drain the two build requests
 
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Container("id-a".into()),
         path: "/".into(),
@@ -317,14 +317,14 @@ fn a_double_click_opens_the_directory() {
 #[test]
 fn image_explorer_opens_the_window_and_queues_the_listing() {
     let (mut program, screen, core, mut task_rx) = start();
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         tvdocker::domain::docker::images::ImageEntry {
             id: "sha256:abc".into(),
             repository: "alpine".into(),
             tag: "latest".into(),
             size: 1_000,
         },
-    ]));
+    ] });
     pump(&mut program, 5);
 
     // The app opens Containers at startup: switch to the Images window.
@@ -403,14 +403,14 @@ fn shift_f10_opens_the_explorer_context_menu() {
 #[test]
 fn ctrl_e_opens_the_image_explorer() {
     let (mut program, screen, core, mut task_rx) = start();
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         tvdocker::domain::docker::images::ImageEntry {
             id: "sha256:abc".into(),
             repository: "alpine".into(),
             tag: "latest".into(),
             size: 1_000,
         },
-    ]));
+    ] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 10); // the Images help ctx settles late (the nested
     // upstream Table queues events past pump 6)
@@ -495,13 +495,13 @@ fn the_mouse_wheel_scrolls_the_active_panel() {
     while task_rx.try_recv().is_ok() {} // drain the two build requests
 
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Host,
         path: home,
         entries: wheel_rows(b'H', 60),
     });
-    core.borrow_mut().apply(AppMsg::ExplorerDir {
+    core.borrow_mut().apply(AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "id-a".into(),
         target: ExplorerTarget::Container("id-a".into()),
         path: "/".into(),

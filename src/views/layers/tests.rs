@@ -522,7 +522,7 @@ fn a_progress_tick_neither_reclones_nor_schedules_a_rebuild_for_a_cached_window(
     // events.
     win.core
         .borrow_mut()
-        .apply(crate::core::AppMsg::LayerProgress {
+        .apply(crate::core::AppMsg::LayerProgress { dgen: u64::MAX,
             key: "sha256:aaa".into(),
             bytes: 4096,
         });
@@ -545,7 +545,7 @@ fn a_progress_tick_neither_reclones_nor_schedules_a_rebuild_for_a_cached_window(
     // A finished analysis IS a data change: fresh `Rc`, rebuild scheduled.
     win.core
         .borrow_mut()
-        .apply(crate::core::AppMsg::ImageLayers {
+        .apply(crate::core::AppMsg::ImageLayers { dgen: u64::MAX,
             key: "sha256:aaa".into(),
             analysis: Box::new(three_layer_analysis()),
         });
@@ -578,7 +578,7 @@ fn a_progress_tick_marks_a_loading_window_dirty_so_the_analyzing_line_updates() 
     assert!(!win.dirty, "the first draw consumed the build-time dirt");
     win.core
         .borrow_mut()
-        .apply(crate::core::AppMsg::LayerProgress {
+        .apply(crate::core::AppMsg::LayerProgress { dgen: u64::MAX,
             key: "sha256:aaa".into(),
             bytes: 4096,
         });

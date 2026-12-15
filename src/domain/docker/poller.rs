@@ -21,6 +21,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::Receiver as ActionReceiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
 const FAILURE_THRESHOLD: u32 = 3;
@@ -36,29 +37,29 @@ pub struct PollState {
 impl PollState {
     /// A successful list: reset the failure count; emit `Up` on recovery
     /// (silent while already `Up`).
-    pub fn on_success(&mut self) -> Option<AppMsg> {
+    pub fn on_success(&mut self, dgen: u64) -> Option<AppMsg> {
         self.consecutive_failures = 0;
-        self.emit(Connection::Up)
+        self.emit(dgen, Connection::Up)
     }
 
     /// A failed list: emit `Down` on the THIRD consecutive failure, then
     /// stay silent (same variant — the status line keeps the first error).
-    pub fn on_failure(&mut self, error: String) -> Option<AppMsg> {
+    pub fn on_failure(&mut self, dgen: u64, error: String) -> Option<AppMsg> {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         if self.consecutive_failures >= FAILURE_THRESHOLD {
-            self.emit(Connection::Down { error })
+            self.emit(dgen, Connection::Down { error })
         } else {
             None
         }
     }
 
     /// Initial connect failure: `Down` immediately, no threshold wait.
-    pub fn on_connect_error(&mut self, error: String) -> Option<AppMsg> {
+    pub fn on_connect_error(&mut self, dgen: u64, error: String) -> Option<AppMsg> {
         self.consecutive_failures = FAILURE_THRESHOLD;
-        self.emit(Connection::Down { error })
+        self.emit(dgen, Connection::Down { error })
     }
 
-    fn emit(&mut self, next: Connection) -> Option<AppMsg> {
+    fn emit(&mut self, dgen: u64, next: Connection) -> Option<AppMsg> {
         let same_variant = matches!(
             (&self.last_emitted, &next),
             (Some(Connection::Up), Connection::Up)
@@ -69,7 +70,7 @@ impl PollState {
             None
         } else {
             self.last_emitted = Some(next.clone());
-            Some(AppMsg::Connection(next))
+            Some(AppMsg::Connection { dgen, state: next })
         }
     }
 }
@@ -84,6 +85,12 @@ pub fn offer(tx: &Sender<AppMsg>, msg: AppMsg) -> bool {
     }
 }
 
+/// Reset poll state on daemon generation change so the next successful poll
+/// emits a clean `Up` transition for the new daemon.
+pub fn reset_for_generation(state: &mut PollState) {
+    *state = PollState::default();
+}
+
 /// Spawn the containers poller . Fires on every interval tick and
 /// on every [`ActionReq::PollNow`]; reconnects lazily after an initial
 /// connect failure. Interval comes from `config.polling.containers_ms`.
@@ -91,13 +98,15 @@ pub fn spawn_containers(
     tx: Sender<AppMsg>,
     mut actions: ActionReceiver<ActionReq>,
     interval_ms: u64,
+    mut daemon_rx: watch::Receiver<u64>,
 ) {
     tokio::spawn(async move {
         let mut state = PollState::default();
         let mut docker: Option<bollard::Docker> = match client::connect() {
             Ok(d) => Some(d),
             Err(e) => {
-                if let Some(msg) = state.on_connect_error(format!("Docker unreachable: {e}"))
+                let dgen = *daemon_rx.borrow();
+                if let Some(msg) = state.on_connect_error(dgen, format!("Docker unreachable: {e}"))
                     && !offer(&tx, msg)
                 {
                     return;
@@ -121,7 +130,13 @@ pub fn spawn_containers(
                         Err(RecvError::Closed) => actions_open = false,
                     }
                 }
+                _ = daemon_rx.changed() => {
+                    docker = None;
+                    reset_for_generation(&mut state);
+                    continue;
+                }
             }
+            let dgen = *daemon_rx.borrow();
             // (Re)connect lazily: covers both the initial failure and a
             // handle that can no longer reach the daemon.
             let conn = match &docker {
@@ -133,7 +148,7 @@ pub fn spawn_containers(
                     }
                     Err(e) => {
                         if let Some(msg) =
-                            state.on_connect_error(format!("Docker unreachable: {e}"))
+                            state.on_connect_error(dgen, format!("Docker unreachable: {e}"))
                             && !offer(&tx, msg)
                         {
                             return;
@@ -144,17 +159,17 @@ pub fn spawn_containers(
             };
             match containers::list_containers(&conn).await {
                 Ok(list) => {
-                    if let Some(msg) = state.on_success()
+                    if let Some(msg) = state.on_success(dgen)
                         && !offer(&tx, msg)
                     {
                         return;
                     }
-                    if !offer(&tx, AppMsg::Containers(list)) {
+                    if !offer(&tx, AppMsg::Containers { dgen, list }) {
                         return;
                     }
                 }
                 Err(e) => {
-                    if let Some(msg) = state.on_failure(format!("Docker: {e}"))
+                    if let Some(msg) = state.on_failure(dgen, format!("Docker: {e}"))
                         && !offer(&tx, msg)
                     {
                         return;
@@ -176,8 +191,9 @@ pub fn spawn_list<T, Fut>(
     tx: Sender<AppMsg>,
     mut actions: ActionReceiver<ActionReq>,
     interval_ms: u64,
+    mut daemon_rx: watch::Receiver<u64>,
     list: impl Fn(bollard::Docker) -> Fut + Send + 'static,
-    wrap: fn(Vec<T>) -> AppMsg,
+    wrap: fn(u64, Vec<T>) -> AppMsg,
 ) where
     Fut: Future<Output = anyhow::Result<Vec<T>>> + Send + 'static,
     T: Send + 'static,
@@ -200,7 +216,12 @@ pub fn spawn_list<T, Fut>(
                         Err(RecvError::Closed) => actions_open = false,
                     }
                 }
+                _ = daemon_rx.changed() => {
+                    docker = None;
+                    continue;
+                }
             }
+            let dgen = *daemon_rx.borrow();
             let conn = match &docker {
                 Some(d) => d.clone(),
                 None => match client::connect() {
@@ -213,7 +234,7 @@ pub fn spawn_list<T, Fut>(
             };
             match list(conn).await {
                 Ok(rows) => {
-                    if !offer(&tx, wrap(rows)) {
+                    if !offer(&tx, wrap(dgen, rows)) {
                         return; // bridge is gone
                     }
                 }
@@ -228,13 +249,13 @@ pub fn spawn_list<T, Fut>(
 /// (`reserve().await`) instead of dropping. `false` = the receiver is
 /// gone and the task must stop. An empty batch is a no-op (`true`):
 /// an empty `Events` message would bump the revision for nothing.
-pub async fn flush_events(tx: &Sender<AppMsg>, batch: Vec<DockerEvent>) -> bool {
+pub async fn flush_events(tx: &Sender<AppMsg>, dgen: u64, batch: Vec<DockerEvent>) -> bool {
     if batch.is_empty() {
         return true;
     }
     match tx.reserve().await {
         Ok(permit) => {
-            permit.send(AppMsg::Events(batch));
+            permit.send(AppMsg::Events { dgen, batch });
             true
         }
         Err(_) => false,
@@ -249,13 +270,15 @@ pub async fn flush_events(tx: &Sender<AppMsg>, batch: Vec<DockerEvent>) -> bool 
 /// history replay on reconnect). Per event: push, drain whatever else
 /// is already ready, then flush the batch (no loss — `flush_events`
 /// waits for room).
-pub fn spawn_events(tx: Sender<AppMsg>) {
+pub fn spawn_events(tx: Sender<AppMsg>, mut daemon_rx: watch::Receiver<u64>) {
     tokio::spawn(async move {
         let mut batch: Vec<DockerEvent> = Vec::new();
         loop {
             if tx.is_closed() {
                 return;
             }
+            let mut reconnect_now = false;
+            let dgen = *daemon_rx.borrow();
             if let Ok(conn) = client::connect() {
                 let options = EventsOptions::<String> {
                     since: Some(chrono::Local::now().timestamp().to_string()),
@@ -263,20 +286,39 @@ pub fn spawn_events(tx: Sender<AppMsg>) {
                     filters: std::collections::HashMap::new(),
                 };
                 let mut stream = conn.events(Some(options));
-                // Stream error or end ⇒ the loop exits → reconnect after
-                // backoff (clippy `while_let_loop`: no `loop`+`match`+`break`).
-                while let Some(Ok(ev)) = stream.next().await {
-                    batch.push(to_entry_now(ev));
-                    // Ready-drain: one bridge slot per burst.
-                    while let Some(Some(Ok(ev))) = stream.next().now_or_never() {
-                        batch.push(to_entry_now(ev));
-                    }
-                    if !flush_events(&tx, std::mem::take(&mut batch)).await {
-                        return; // bridge is gone
+                loop {
+                    tokio::select! {
+                        _ = daemon_rx.changed() => {
+                            reconnect_now = true;
+                            break;
+                        }
+                        ev = stream.next() => {
+                            match ev {
+                                Some(Ok(ev)) => {
+                                    batch.push(to_entry_now(ev));
+                                    // Ready-drain: one bridge slot per burst.
+                                    while let Some(Some(Ok(ev))) = stream.next().now_or_never() {
+                                        batch.push(to_entry_now(ev));
+                                    }
+                                    if !flush_events(&tx, dgen, std::mem::take(&mut batch)).await {
+                                        return; // bridge is gone
+                                    }
+                                }
+                                Some(Err(_)) | None => break,
+                            }
+                        }
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            if reconnect_now {
+                continue;
+            }
+            tokio::select! {
+                _ = daemon_rx.changed() => {
+                    // reconnect immediately on daemon switch
+                }
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     });
 }
@@ -305,14 +347,14 @@ mod tests {
     async fn flush_events_waits_for_room_instead_of_dropping_and_stops_when_closed() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<AppMsg>(1);
         // Fill the cap-1 channel.
-        tx.send(AppMsg::Connection(Connection::Up)).await.unwrap();
+        tx.send(AppMsg::Connection { dgen: 1, state: Connection::Up }).await.unwrap();
 
         let tx2 = tx.clone();
         let waiter = tokio::spawn(async move {
             // The batch and the sender both move INTO the future — a bare
             // `spawn(flush_events(&tx2, …))` would borrow a local and fail
             // the 'static bound.
-            flush_events(&tx2, vec![event("start")]).await
+            flush_events(&tx2, 1, vec![event("start")]).await
         });
         for _ in 0..4 {
             tokio::task::yield_now().await; // let the task reach reserve().await
@@ -324,13 +366,13 @@ mod tests {
 
         // Make room: the waiting batch must then arrive intact.
         let got = rx.recv().await.expect("first message (the filler)");
-        assert_eq!(got, AppMsg::Connection(Connection::Up));
+        assert_eq!(got, AppMsg::Connection { dgen: 1, state: Connection::Up });
         assert!(
             waiter.await.expect("flush task"),
             "delivered once there was room"
         );
         let second = rx.recv().await.expect("the batch");
-        let AppMsg::Events(batch) = second else {
+        let AppMsg::Events { batch, .. } = second else {
             panic!("flush_events must send an Events batch");
         };
         assert_eq!(batch.len(), 1);
@@ -339,7 +381,7 @@ mod tests {
         // Closed receiver ⇒ false (the task stops instead of spinning).
         drop(rx);
         assert!(
-            !flush_events(&tx, vec![event("stop")]).await,
+            !flush_events(&tx, 1, vec![event("stop")]).await,
             "closed ⇒ false ⇒ spawn_events returns"
         );
     }
@@ -347,7 +389,7 @@ mod tests {
     #[tokio::test]
     async fn flush_events_never_emits_an_empty_batch() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<AppMsg>(1);
-        assert!(flush_events(&tx, vec![]).await, "nothing to send ⇒ true");
+        assert!(flush_events(&tx, 1, vec![]).await, "nothing to send ⇒ true");
         assert!(
             rx.try_recv().is_err(),
             "no empty Events message ⇒ no phantom revision bump"
@@ -357,57 +399,89 @@ mod tests {
     #[test]
     fn first_two_failures_stay_silent_then_third_emits_down_once() {
         let mut st = PollState::default();
-        assert_eq!(st.on_failure("e1".into()), None);
-        assert_eq!(st.on_failure("e2".into()), None);
-        let msg = st.on_failure("e3".into()).expect("third failure emits");
-        assert!(matches!(msg, AppMsg::Connection(Connection::Down { .. })));
+        assert_eq!(st.on_failure(1, "e1".into()), None);
+        assert_eq!(st.on_failure(1, "e2".into()), None);
+        let msg = st.on_failure(1, "e3".into()).expect("third failure emits");
+        assert!(matches!(msg, AppMsg::Connection { state: Connection::Down { .. }, .. }));
         // Further failures keep the Down state silent (same variant) — the
         // status line keeps showing the FIRST error, no message churn.
-        assert_eq!(st.on_failure("e4-different-error".into()), None);
+        assert_eq!(st.on_failure(1, "e4-different-error".into()), None);
     }
 
     #[test]
     fn success_resets_and_emits_up() {
         let mut st = PollState::default();
-        st.on_failure("e1".into());
-        st.on_failure("e2".into());
-        let msg = st.on_success().expect("recovery emits Up");
-        assert_eq!(msg, AppMsg::Connection(Connection::Up));
-        assert_eq!(st.on_success(), None, "steady-state Up is silent");
+        st.on_failure(1, "e1".into());
+        st.on_failure(1, "e2".into());
+        let msg = st.on_success(1).expect("recovery emits Up");
+        assert_eq!(msg, AppMsg::Connection { dgen: 1, state: Connection::Up });
+        assert_eq!(st.on_success(1), None, "steady-state Up is silent");
     }
 
     #[test]
     fn connect_error_emits_down_immediately() {
         let mut st = PollState::default();
         let msg = st
-            .on_connect_error("no socket".into())
+            .on_connect_error(1, "no socket".into())
             .expect("emits at once");
         assert!(matches!(
             msg,
-            AppMsg::Connection(Connection::Down { ref error }) if error == "no socket"
+            AppMsg::Connection { state: Connection::Down { ref error }, .. } if error == "no socket"
         ));
-        assert_eq!(st.on_failure("again".into()), None, "already Down");
+        assert_eq!(st.on_failure(1, "again".into()), None, "already Down");
+    }
+
+    #[test]
+    fn reset_for_generation_clears_poll_state() {
+        let mut st = PollState::default();
+        assert_eq!(st.on_success(1), Some(AppMsg::Connection { dgen: 1, state: Connection::Up }));
+        assert_eq!(st.on_failure(1, "e1".into()), None);
+        assert_eq!(st.on_failure(1, "e2".into()), None);
+        // Daemon generation change: reset so the new daemon gets a clean slate.
+        reset_for_generation(&mut st);
+        // After reset, success emits Up again (not suppressed as "same variant").
+        assert_eq!(
+            st.on_success(2),
+            Some(AppMsg::Connection { dgen: 2, state: Connection::Up }),
+            "reset state must emit Up on first success after daemon switch"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn daemon_generation_change_wakes_subscriber() {
+        let _guard = crate::domain::docker::client::test_lock();
+        let mut rx = crate::domain::docker::client::subscribe();
+        let before = *rx.borrow();
+        crate::domain::docker::client::set_active(
+            crate::domain::docker::daemon::DaemonTarget::LocalDefaults,
+        );
+        rx.changed().await.expect("generation sender is static");
+        assert!(*rx.borrow() > before);
+        // Restore default to minimize cross-test leakage.
+        crate::domain::docker::client::set_active(
+            crate::domain::docker::daemon::DaemonTarget::LocalDefaults,
+        );
     }
 
     #[test]
     fn offer_drops_the_new_message_when_the_channel_is_full() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<AppMsg>(1);
-        assert!(offer(&tx, AppMsg::Connection(Connection::Up)));
+        assert!(offer(&tx, AppMsg::Connection { dgen: 1, state: Connection::Up }));
         assert!(
             offer(
                 &tx,
-                AppMsg::Connection(Connection::Down { error: "x".into() })
+                AppMsg::Connection { dgen: 1, state: Connection::Down { error: "x".into() } }
             ),
             "full is not an error: the NEW message is dropped by policy"
         );
         assert_eq!(
             rx.try_recv().unwrap(),
-            AppMsg::Connection(Connection::Up),
+            AppMsg::Connection { dgen: 1, state: Connection::Up },
             "the older message is kept — the next poll supersedes the dropped one"
         );
         drop(rx);
         assert!(
-            !offer(&tx, AppMsg::Connection(Connection::Up)),
+            !offer(&tx, AppMsg::Connection { dgen: 1, state: Connection::Up }),
             "closed receiver reports stop"
         );
     }

@@ -126,7 +126,7 @@ mod tests {
         );
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(crate::core::AppMsg::Networks(vec![n]));
+            .apply(crate::core::AppMsg::Networks { dgen: u64::MAX, list: vec![n] });
         assert_eq!(
             sort_keys(&core.borrow()),
             vec![(6, vec![SortKey::Num(3.0)])],

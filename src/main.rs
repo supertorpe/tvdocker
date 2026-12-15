@@ -7,7 +7,7 @@ use tvdocker::cli::{Cli, help_text, parse, version_text};
 async fn main() -> anyhow::Result<()> {
     let cli = parse(std::env::args().skip(1)).map_err(anyhow::Error::msg)?;
     match cli {
-        Cli::Run { filter } => tvdocker::app::run(filter).await,
+        Cli::Run { filter, daemon } => tvdocker::app::run(filter, daemon).await,
         Cli::Help => {
             print!("{}", help_text());
             Ok(())

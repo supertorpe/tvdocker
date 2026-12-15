@@ -134,10 +134,16 @@ pub enum TaskReq {
     },
     /// Stop the volume helper when its window closes
     /// (HOST-MUTATING).
-    RemoveVolumeHelper { name: String },
+    RemoveVolumeHelper {
+        name: String,
+        daemon: crate::domain::docker::daemon::DaemonTarget,
+    },
     /// Stop the image helper when its window closes (image-explorer;
     /// HOST-MUTATING).
-    RemoveImageHelper { image: String },
+    RemoveImageHelper {
+        image: String,
+        daemon: crate::domain::docker::daemon::DaemonTarget,
+    },
     /// Analyze one image's layers (image-layer explorer). `key` is the
     /// image id; the response is keyed by it.
     AnalyzeImageLayers { key: String, image: String },
@@ -183,13 +189,34 @@ pub struct EventRow {
 /// every existing `assert_eq!` keeps working.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppMsg {
-    Containers(Vec<ContainerSummary>),
-    Images(Vec<ImageEntry>),
-    Networks(Vec<NetworkEntry>),
-    Volumes(Vec<VolumeEntry>),
-    Statistics(Vec<StatEntry>),
-    Events(Vec<DockerEvent>),
-    Connection(Connection),
+    Containers {
+        dgen: u64,
+        list: Vec<ContainerSummary>,
+    },
+    Images {
+        dgen: u64,
+        list: Vec<ImageEntry>,
+    },
+    Networks {
+        dgen: u64,
+        list: Vec<NetworkEntry>,
+    },
+    Volumes {
+        dgen: u64,
+        list: Vec<VolumeEntry>,
+    },
+    Statistics {
+        dgen: u64,
+        list: Vec<StatEntry>,
+    },
+    Events {
+        dgen: u64,
+        batch: Vec<DockerEvent>,
+    },
+    Connection {
+        dgen: u64,
+        state: Connection,
+    },
     /// One container's fresh log batch — already ANSI-stripped;
     /// dropped when the session no longer exists.
     LogLines {
@@ -205,15 +232,20 @@ pub enum AppMsg {
     /// A rendered inspect view, keyed by container id
     /// (amended for the ×N Details windows).
     Details {
+        dgen: u64,
         id: String,
         details: Details,
     },
     /// A latched batch-result info line (survives until the
     /// next message; rendered without the ⚠ marker).
-    Status(String),
+    Status {
+        dgen: u64,
+        message: String,
+    },
     /// One Explorer panel's fresh listing, keyed by the
     /// window `key` + side.
     ExplorerDir {
+        dgen: u64,
         key: String,
         target: crate::core::ExplorerTarget,
         path: String,
@@ -223,42 +255,52 @@ pub enum AppMsg {
     /// `Layer` carries a whole `Tree`, so a bare enum would trip
     /// `large_enum_variant`).
     ImageLayers {
+        dgen: u64,
         key: String,
         analysis: Box<crate::domain::layers::Analysis>,
     },
     /// Bytes of the `docker save` stream so far, keyed by image id.
     LayerProgress {
+        dgen: u64,
         key: String,
         bytes: u64,
     },
     /// A background task failed (§10: never a modal).
-    TaskError(String),
+    TaskError {
+        dgen: u64,
+        message: String,
+    },
     /// A diagnostics run's phase change.
     DiagnosticsPhase {
+        dgen: u64,
         id: String,
         run: u64,
         phase: DiagnosticsPhase,
     },
     /// The whole analysis text for a run (buffered).
     DiagnosticsAnalysis {
+        dgen: u64,
         id: String,
         run: u64,
         text: String,
     },
     /// The whole playbook text for a run (buffered).
     DiagnosticsPlaybook {
+        dgen: u64,
         id: String,
         run: u64,
         text: String,
     },
     /// The run completed cleanly.
     DiagnosticsDone {
+        dgen: u64,
         id: String,
         run: u64,
     },
     /// The run failed: the window shows it AND the status line latches
     /// it (§10) — never a modal.
     DiagnosticsError {
+        dgen: u64,
         id: String,
         run: u64,
         message: String,
@@ -339,6 +381,10 @@ pub struct AppCore {
     /// Next `EventRow::seq` (monotonic, starts at 1).
     pub event_seq: u64,
     pub connection: Connection,
+    /// Active daemon label shown in the status line and used as reset identity.
+    pub daemon_label: String,
+    /// Generation of the active daemon; stale AppMsgs with a different dgen are ignored.
+    pub daemon_gen: u64,
     /// Bumped on every list refresh; views skip redundant re-maps.
     pub revision: u64,
     /// Latest inspect render per container id (amended for
@@ -398,6 +444,8 @@ impl AppCore {
             events: Vec::new(),
             event_seq: 0,
             connection: Connection::Checking,
+            daemon_label: "default".to_string(),
+            daemon_gen: crate::domain::docker::client::generation(),
             revision: 0,
             details: HashMap::new(),
             details_rev: 0,
@@ -416,6 +464,40 @@ impl AppCore {
             layers_rev: 0,
             layers_data_rev: 0,
         }
+    }
+
+    /// Reset daemon-scoped state when switching the active daemon.
+    /// Preserves monotonic counters (`event_seq`, `diagnostics_next_run`).
+    pub fn reset_for_daemon(&mut self, label: impl Into<String>) {
+        self.daemon_label = label.into();
+        self.daemon_gen = crate::domain::docker::client::generation();
+        self.containers.clear();
+        self.images.clear();
+        self.networks.clear();
+        self.volumes.clear();
+        self.statistics.clear();
+        self.events.clear();
+        // event_seq intentionally preserved (monotonic).
+        self.connection = Connection::Checking;
+        self.last_error = None;
+        self.info = None;
+        self.details.clear();
+        for buf in self.logs.values() {
+            buf.stop.store(true, Ordering::SeqCst);
+        }
+        self.logs.clear();
+        self.diagnostics.clear();
+        self.explorer.clear();
+        self.image_layers.clear();
+        self.layers_progress.clear();
+        self.pending_targets.clear();
+        self.pending_kind = PendingKind::default();
+        self.focus_request = None;
+        self.revision += 1;
+        self.details_rev += 1;
+        self.diagnostics_rev += 1;
+        self.layers_rev += 1;
+        self.layers_data_rev += 1;
     }
 
     /// Begin a diagnostics run for `id`: install a fresh `Collecting`
@@ -483,27 +565,45 @@ impl AppCore {
     /// Apply one bridged message (the reducer,).
     pub fn apply(&mut self, msg: AppMsg) {
         match msg {
-            AppMsg::Containers(list) => {
+            AppMsg::Containers { dgen, list } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.containers = list;
                 self.revision += 1;
             }
-            AppMsg::Images(list) => {
+            AppMsg::Images { dgen, list } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.images = list;
                 self.revision += 1;
             }
-            AppMsg::Networks(list) => {
+            AppMsg::Networks { dgen, list } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.networks = list;
                 self.revision += 1;
             }
-            AppMsg::Volumes(list) => {
+            AppMsg::Volumes { dgen, list } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.volumes = list;
                 self.revision += 1;
             }
-            AppMsg::Statistics(list) => {
+            AppMsg::Statistics { dgen, list } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.statistics = list;
                 self.revision += 1;
             }
-            AppMsg::Events(batch) => {
+            AppMsg::Events { dgen, batch } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if batch.is_empty() {
                     return; // never emit a phantom refresh
                 }
@@ -520,7 +620,10 @@ impl AppCore {
                 }
                 self.revision += 1;
             }
-            AppMsg::Connection(c) => {
+            AppMsg::Connection { dgen, state: c } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 let recovered = c == Connection::Up;
                 self.connection = c;
                 if recovered {
@@ -553,21 +656,31 @@ impl AppCore {
                     self.revision += 1;
                 }
             }
-            AppMsg::Details { id, details } => {
+            AppMsg::Details { dgen, id, details } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.details.insert(id, details);
                 self.details_rev += 1;
                 self.revision += 1;
             }
-            AppMsg::Status(msg) => {
-                self.info = Some(msg);
+            AppMsg::Status { dgen, message } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
+                self.info = Some(message);
                 self.revision += 1;
             }
             AppMsg::ExplorerDir {
+                dgen,
                 key,
                 target,
                 path,
                 entries,
             } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 let side = match target {
                     ExplorerTarget::Host => "h",
                     _ => "r",
@@ -578,23 +691,35 @@ impl AppCore {
                 slot.rev += 1;
                 self.revision += 1;
             }
-            AppMsg::ImageLayers { key, analysis } => {
+            AppMsg::ImageLayers { dgen, key, analysis } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.image_layers.insert(key.clone(), Some(*analysis));
                 self.layers_progress.remove(&key);
                 self.layers_rev += 1;
                 self.layers_data_rev += 1; // the analysis itself changed
                 self.revision += 1;
             }
-            AppMsg::LayerProgress { key, bytes } => {
+            AppMsg::LayerProgress { dgen, key, bytes } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 self.layers_progress.insert(key, bytes);
                 self.layers_rev += 1;
                 self.revision += 1;
             }
-            AppMsg::TaskError(msg) => {
-                self.last_error = Some(msg);
+            AppMsg::TaskError { dgen, message } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
+                self.last_error = Some(message);
                 self.revision += 1;
             }
-            AppMsg::DiagnosticsPhase { id, run, phase } => {
+            AppMsg::DiagnosticsPhase { dgen, id, run, phase } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if let Some(state) = self.diagnostics.get_mut(&id)
                     && state.run == run
                 {
@@ -603,7 +728,10 @@ impl AppCore {
                     self.revision += 1;
                 }
             }
-            AppMsg::DiagnosticsAnalysis { id, run, text } => {
+            AppMsg::DiagnosticsAnalysis { dgen, id, run, text } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if let Some(state) = self.diagnostics.get_mut(&id)
                     && state.run == run
                 {
@@ -612,7 +740,10 @@ impl AppCore {
                     self.revision += 1;
                 }
             }
-            AppMsg::DiagnosticsPlaybook { id, run, text } => {
+            AppMsg::DiagnosticsPlaybook { dgen, id, run, text } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if let Some(state) = self.diagnostics.get_mut(&id)
                     && state.run == run
                 {
@@ -621,7 +752,10 @@ impl AppCore {
                     self.revision += 1;
                 }
             }
-            AppMsg::DiagnosticsDone { id, run } => {
+            AppMsg::DiagnosticsDone { dgen, id, run } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if let Some(state) = self.diagnostics.get_mut(&id)
                     && state.run == run
                 {
@@ -630,7 +764,10 @@ impl AppCore {
                     self.revision += 1;
                 }
             }
-            AppMsg::DiagnosticsError { id, run, message } => {
+            AppMsg::DiagnosticsError { dgen, id, run, message } => {
+                if dgen != self.daemon_gen && dgen != u64::MAX {
+                    return;
+                }
                 if let Some(state) = self.diagnostics.get_mut(&id)
                     && state.run == run
                 {
@@ -724,12 +861,14 @@ mod tests {
             permissions: String::new(),
         };
         core.apply(AppMsg::ExplorerDir {
+            dgen: core.daemon_gen,
             key: "c1".into(),
             target: ExplorerTarget::Host,
             path: "/home/u".into(),
             entries: vec![e("a")],
         });
         core.apply(AppMsg::ExplorerDir {
+            dgen: core.daemon_gen,
             key: "c1".into(),
             target: ExplorerTarget::Container("c1".into()),
             path: "/app".into(),
@@ -745,6 +884,7 @@ mod tests {
         // A second response for the same side bumps the rev (the window
         // re-renders on it) and replaces the entries.
         core.apply(AppMsg::ExplorerDir {
+            dgen: core.daemon_gen,
             key: "c1".into(),
             target: ExplorerTarget::Host,
             path: "/home/u/sub".into(),
@@ -761,12 +901,14 @@ mod tests {
         use crate::domain::layers::Analysis;
         let mut core = AppCore::new();
         core.apply(AppMsg::LayerProgress {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             bytes: 4096,
         });
         assert_eq!(core.layers_rev, 1);
         let rev = core.revision;
         core.apply(AppMsg::ImageLayers {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             analysis: Box::new(Analysis::default()),
         });
@@ -790,6 +932,7 @@ mod tests {
         assert_eq!(core.layers_rev, 0);
         assert_eq!(core.layers_data_rev, 0);
         core.apply(AppMsg::LayerProgress {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             bytes: 4096,
         });
@@ -799,6 +942,7 @@ mod tests {
             "…but never the data rev (no window rebuild)"
         );
         core.apply(AppMsg::ImageLayers {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             analysis: Box::new(Analysis::default()),
         });
@@ -811,10 +955,12 @@ mod tests {
         use crate::domain::layers::Analysis;
         let mut core = AppCore::new();
         core.apply(AppMsg::ImageLayers {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             analysis: Box::new(Analysis::default()),
         });
         core.apply(AppMsg::LayerProgress {
+            dgen: core.daemon_gen,
             key: "sha256:aaa".into(),
             bytes: 1,
         });
@@ -903,6 +1049,7 @@ mod tests {
             "loading state before the first inspect"
         );
         core.apply(AppMsg::Details {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             details: Details {
                 name: "web".into(),
@@ -915,19 +1062,20 @@ mod tests {
         );
         assert_eq!(core.details_rev, 1, "windows re-render on the rev");
 
-        core.apply(AppMsg::TaskError(
-            "inspect failed: no such container".into(),
-        ));
+        core.apply(AppMsg::TaskError {
+            dgen: core.daemon_gen,
+            message: "inspect failed: no such container".into(),
+        });
         assert_eq!(
             core.last_error.as_deref(),
             Some("inspect failed: no such container")
         );
-        core.apply(AppMsg::Connection(Connection::Up));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Up });
         assert!(
             core.last_error.is_none(),
             "a successful poll clears the latched error"
         );
-        core.apply(AppMsg::Connection(Connection::Down { error: "x".into() }));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Down { error: "x".into() } });
         assert!(
             core.last_error.is_none(),
             "Down carries its own reason; the latch stays cleared"
@@ -937,17 +1085,18 @@ mod tests {
     #[test]
     fn status_latches_info_and_a_reconnect_clears_it() {
         let mut core = AppCore::new();
-        core.apply(AppMsg::Status(
-            "Pruned 3 unused images (freed 1.2GB)".into(),
-        ));
+        core.apply(AppMsg::Status {
+            dgen: core.daemon_gen,
+            message: "Pruned 3 unused images (freed 1.2GB)".into(),
+        });
         assert_eq!(
             core.info.as_deref(),
             Some("Pruned 3 unused images (freed 1.2GB)"),
             "the batch result survives until the next message"
         );
-        core.apply(AppMsg::Status("Removed 1 dangling images".into()));
+        core.apply(AppMsg::Status { dgen: core.daemon_gen, message: "Removed 1 dangling images".into() });
         assert_eq!(core.info.as_deref(), Some("Removed 1 dangling images"));
-        core.apply(AppMsg::Connection(Connection::Up));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Up });
         assert!(core.info.is_none(), "reconnect clears the info slot");
         assert!(core.last_error.is_none(), "…and the error latch");
     }
@@ -956,16 +1105,16 @@ mod tests {
     fn containers_apply_stores_rows_and_bumps_revision() {
         let mut core = AppCore::new();
         assert_eq!(core.revision, 0);
-        core.apply(AppMsg::Containers(vec![
+        core.apply(AppMsg::Containers { dgen: core.daemon_gen, list: vec![
             summary("running"),
             summary("exited"),
-        ]));
+        ] });
         assert_eq!(core.containers.len(), 2);
         assert_eq!(
             core.revision, 1,
             "views skip re-maps without a revision change"
         );
-        core.apply(AppMsg::Containers(vec![summary("running")]));
+        core.apply(AppMsg::Containers { dgen: core.daemon_gen, list: vec![summary("running")] });
         assert_eq!(core.revision, 2);
     }
 
@@ -973,21 +1122,21 @@ mod tests {
     fn connection_apply_tracks_state() {
         let mut core = AppCore::new();
         assert_eq!(core.connection, Connection::Checking);
-        core.apply(AppMsg::Connection(Connection::Down { error: "x".into() }));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Down { error: "x".into() } });
         assert_eq!(core.connection, Connection::Down { error: "x".into() });
-        core.apply(AppMsg::Connection(Connection::Up));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Up });
         assert_eq!(core.connection, Connection::Up);
     }
 
     #[test]
     fn counts_only_running_containers() {
         let mut core = AppCore::new();
-        core.apply(AppMsg::Containers(vec![
+        core.apply(AppMsg::Containers { dgen: core.daemon_gen, list: vec![
             summary("running"),
             summary("running"),
             summary("exited"),
             summary("created"),
-        ]));
+        ] });
         assert_eq!(
             core.counts(),
             (2, 4),
@@ -1023,20 +1172,20 @@ mod tests {
         // ONE revision for every list-ish message — windows
         // re-map cheaply on any change; per-resource revisions were rejected.
         let mut core = AppCore::new();
-        core.apply(AppMsg::Images(vec![image("nginx")]));
+        core.apply(AppMsg::Images { dgen: core.daemon_gen, list: vec![image("nginx")] });
         assert_eq!(core.images.len(), 1);
         assert_eq!(core.revision, 1);
-        core.apply(AppMsg::Networks(vec![network("bridge"), network("host")]));
+        core.apply(AppMsg::Networks { dgen: core.daemon_gen, list: vec![network("bridge"), network("host")] });
         assert_eq!(core.networks.len(), 2);
         assert_eq!(core.revision, 2);
-        core.apply(AppMsg::Volumes(vec![volume("data")]));
+        core.apply(AppMsg::Volumes { dgen: core.daemon_gen, list: vec![volume("data")] });
         assert_eq!(core.volumes.len(), 1);
         assert_eq!(core.revision, 3);
-        core.apply(AppMsg::Statistics(vec![stat("web")]));
+        core.apply(AppMsg::Statistics { dgen: core.daemon_gen, list: vec![stat("web")] });
         assert_eq!(core.statistics.len(), 1);
         assert_eq!(core.revision, 4, "views skip re-maps without a bump");
         // Connection must NOT bump: it is not row data.
-        core.apply(AppMsg::Connection(Connection::Up));
+        core.apply(AppMsg::Connection { dgen: core.daemon_gen, state: Connection::Up });
         assert_eq!(core.revision, 4, "connection is not a row refresh");
     }
 
@@ -1052,12 +1201,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        core.apply(AppMsg::Events(batch(3, 0)));
+        core.apply(AppMsg::Events { dgen: core.daemon_gen, batch: batch(3, 0) });
         let seqs: Vec<u64> = core.events.iter().map(|r| r.seq).collect();
         assert_eq!(seqs, vec![1, 2, 3], "seq starts at 1, per event");
 
         // Over the cap in one message: trim the FRONT, never renumber.
-        core.apply(AppMsg::Events(batch(EVENTS_CAP, 3)));
+        core.apply(AppMsg::Events { dgen: core.daemon_gen, batch: batch(EVENTS_CAP, 3) });
         assert_eq!(core.events.len(), EVENTS_CAP, "hard cap");
         assert_eq!(
             core.events.first().map(|r| r.seq),
@@ -1079,7 +1228,7 @@ mod tests {
     #[test]
     fn empty_event_batches_are_ignored() {
         let mut core = AppCore::new();
-        core.apply(AppMsg::Events(vec![]));
+        core.apply(AppMsg::Events { dgen: core.daemon_gen, batch: vec![] });
         assert_eq!(core.revision, 0, "no phantom refresh");
         assert_eq!(core.event_seq, 0, "no phantom ids");
         assert!(core.events.is_empty());
@@ -1156,21 +1305,25 @@ mod diagnostics_tests {
         let mut core = AppCore::new();
         let run = core.start_diagnostics("id-web");
         core.apply(AppMsg::DiagnosticsPhase {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run,
             phase: DiagnosticsPhase::Analyzing,
         });
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run,
             text: "disk full".into(),
         });
         core.apply(AppMsg::DiagnosticsPlaybook {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run,
             text: "1. prune".into(),
         });
         core.apply(AppMsg::DiagnosticsDone {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run,
         });
@@ -1188,6 +1341,7 @@ mod diagnostics_tests {
         let new = core.start_diagnostics("id-web"); // re-run
         assert!(new > old);
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run: old, // the superseded run
             text: "OLD".into(),
@@ -1203,6 +1357,7 @@ mod diagnostics_tests {
         let mut core = AppCore::new();
         let run = core.start_diagnostics("id-web");
         core.apply(AppMsg::DiagnosticsError {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run,
             message: "collect id-web: no such container".into(),
@@ -1225,12 +1380,14 @@ mod diagnostics_tests {
         let mut core = AppCore::new();
         let r1 = core.start_diagnostics("id-web");
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run: r1,
             text: "first".into(),
         });
         let r2 = core.start_diagnostics("id-web");
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-web".into(),
             run: r2,
             text: "second".into(),
@@ -1246,16 +1403,133 @@ mod diagnostics_tests {
         let a = core.start_diagnostics("id-a");
         let b = core.start_diagnostics("id-b");
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-a".into(),
             run: a,
             text: "A".into(),
         });
         core.apply(AppMsg::DiagnosticsAnalysis {
+            dgen: core.daemon_gen,
             id: "id-b".into(),
             run: b,
             text: "B".into(),
         });
         assert_eq!(core.diagnostics["id-a"].analysis, "A");
         assert_eq!(core.diagnostics["id-b"].analysis, "B");
+    }
+
+    #[test]
+    fn reset_for_daemon_clears_daemon_scoped_state_and_sets_label() {
+        use crate::domain::docker::explorer::ExplorerEntry;
+        use crate::domain::layers::Analysis;
+
+        let mut core = AppCore::new();
+        core.apply(AppMsg::Containers { dgen: core.daemon_gen, list: vec![
+            crate::domain::docker::containers::ContainerSummary {
+                id: "c1".into(),
+                name: "n".into(),
+                image: "img".into(),
+                image_id: "sha256:x".into(),
+                state: "running".into(),
+                status: "Up".into(),
+                ports: String::new(),
+                project: String::new(),
+                health: String::new(),
+            },
+        ] });
+        core.apply(AppMsg::Images { dgen: core.daemon_gen, list: Vec::new() });
+        core.apply(AppMsg::Networks { dgen: core.daemon_gen, list: Vec::new() });
+        core.apply(AppMsg::Volumes { dgen: core.daemon_gen, list: Vec::new() });
+        core.apply(AppMsg::Statistics { dgen: core.daemon_gen, list: Vec::new() });
+        core.apply(AppMsg::Events { dgen: core.daemon_gen, batch: vec![
+            crate::domain::docker::events::DockerEvent {
+                timestamp: "12:00:00".into(),
+                kind: "container".into(),
+                action: "start".into(),
+                actor: "c1".into(),
+            },
+        ] });
+        let seq_before = core.event_seq;
+        assert!(seq_before > 0);
+        core.set_logs_session("c1");
+        core.apply(AppMsg::LogLines {
+            id: "c1".into(),
+            lines: vec![crate::domain::docker::logs::LogLine {
+                timestamp: "2026-10-08T10:00:00.000000000Z".into(),
+                message: "hello".into(),
+            }],
+        });
+        core.apply(AppMsg::Details {
+            dgen: core.daemon_gen,
+            id: "c1".into(),
+            details: crate::domain::docker::details::Details {
+                name: "n".into(),
+                lines: vec!["l".into()],
+            },
+        });
+        let _run = core.start_diagnostics("c1");
+        core.apply(AppMsg::ExplorerDir {
+            dgen: core.daemon_gen,
+            key: "c1".into(),
+            target: ExplorerTarget::Host,
+            path: "/".into(),
+            entries: vec![ExplorerEntry {
+                name: "f".into(),
+                is_dir: false,
+                size: 1,
+                modified: String::new(),
+                permissions: String::new(),
+            }],
+        });
+        core.apply(AppMsg::ImageLayers {
+            dgen: core.daemon_gen,
+            key: "img1".into(),
+            analysis: Box::new(Analysis::default()),
+        });
+        core.apply(AppMsg::LayerProgress {
+            dgen: core.daemon_gen,
+            key: "img2".into(),
+            bytes: 99,
+        });
+        core.apply(AppMsg::TaskError { dgen: core.daemon_gen, message: "boom".into() });
+        core.apply(AppMsg::Status { dgen: core.daemon_gen, message: "info".into() });
+        core.set_pending(vec!["x".into()], PendingKind::Images);
+        core.set_focus_request("sha256:x".into());
+        let rev_before = core.revision;
+        let details_rev_before = core.details_rev;
+        let diagnostics_rev_before = core.diagnostics_rev;
+        let layers_rev_before = core.layers_rev;
+        let layers_data_rev_before = core.layers_data_rev;
+
+        core.reset_for_daemon("kata");
+
+        assert_eq!(core.daemon_label, "kata");
+        assert!(core.containers.is_empty());
+        assert!(core.images.is_empty());
+        assert!(core.networks.is_empty());
+        assert!(core.volumes.is_empty());
+        assert!(core.statistics.is_empty());
+        assert!(core.events.is_empty());
+        assert!(core.logs.is_empty());
+        assert!(core.details.is_empty());
+        assert!(core.diagnostics.is_empty());
+        assert!(core.explorer.is_empty());
+        assert!(core.image_layers.is_empty());
+        assert!(core.layers_progress.is_empty());
+        assert!(core.last_error.is_none());
+        assert!(core.info.is_none());
+        assert!(core.pending_targets.is_empty());
+        assert_eq!(core.pending_kind, PendingKind::default());
+        assert!(core.focus_request.is_none());
+        assert_eq!(core.connection, Connection::Checking);
+        assert_eq!(
+            core.event_seq, seq_before,
+            "event_seq must remain monotonic (not reset)"
+        );
+        assert!(core.revision > rev_before);
+        assert!(core.details_rev > details_rev_before);
+        assert!(core.diagnostics_rev > diagnostics_rev_before);
+        assert!(core.layers_rev > layers_rev_before);
+        assert!(core.layers_data_rev > layers_data_rev_before);
     }
 }

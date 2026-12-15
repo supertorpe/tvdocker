@@ -43,7 +43,7 @@ fn plain() -> KeyModifiers {
 fn an_open_modal_swallows_the_global_quit_shortcut() {
     let mut h: AppHarness = app_start(|core| {
         core.borrow_mut()
-            .apply(AppMsg::Containers(vec![container("id-alpha", "webalpha")]));
+            .apply(AppMsg::Containers { dgen: u64::MAX, list: vec![container("id-alpha", "webalpha")] });
     });
 
     // Containers' help context binds F4 to the shell command; the modal opens

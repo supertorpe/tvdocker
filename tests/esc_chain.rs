@@ -29,10 +29,10 @@ fn core_with_rows() -> Rc<RefCell<AppCore>> {
     // row (`[ ]` otherwise), so rung 1 needs a second row to move the cursor
     // off the marked one.
     core.borrow_mut()
-        .apply(tvdocker::core::AppMsg::Containers(vec![
+        .apply(tvdocker::core::AppMsg::Containers { dgen: u64::MAX, list: vec![
             row("id1", "web"),
             row("id2", "db"),
-        ]));
+        ] });
     core
 }
 

@@ -140,7 +140,7 @@ mod tests {
         );
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(crate::core::AppMsg::Images(vec![entry()]));
+            .apply(crate::core::AppMsg::Images { dgen: u64::MAX, list: vec![entry()] });
         assert_eq!(
             sort_keys(&core.borrow()),
             vec![(2, vec![SortKey::Num(1_500_000_000.0)])],
@@ -221,14 +221,14 @@ mod tests {
     #[test]
     fn image_row_id_resolves_by_id_then_repo_tag_then_implicit_latest() {
         let mut core = AppCore::new();
-        core.apply(crate::core::AppMsg::Images(vec![
+        core.apply(crate::core::AppMsg::Images { dgen: u64::MAX, list: vec![
             img("sha256:aaa", "nginx", "1.27"),
             img("sha256:bbb", "redis", "latest"),
             // Multi-tag image: `summarize` keeps the FIRST repo tag, so a
             // container using the other tag can only resolve by id.
             img("sha256:ccc", "app", "prod"),
-        ]));
-        core.apply(crate::core::AppMsg::Containers(vec![
+        ] });
+        core.apply(crate::core::AppMsg::Containers { dgen: u64::MAX, list: vec![
             // Exact id match — the primary path.
             cont("c1", "something-else:1", "sha256:aaa"),
             // `repo:tag` name match.
@@ -237,7 +237,7 @@ mod tests {
             cont("c3", "redis", "sha256:missing"),
             // No image row at all.
             cont("c4", "gone:1", "sha256:missing"),
-        ]));
+        ] });
         assert_eq!(
             image_row_id_for_container(&core, "c1").as_deref(),
             Some("sha256:aaa"),

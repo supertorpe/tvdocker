@@ -169,6 +169,11 @@ pub const CMD_THEMES: Command = Command::custom("tvdocker.themes");
 /// and offers "save as theme" (tvision's own editor has no read-back, so its
 /// output could never be persisted).
 pub const CMD_THEME_EDITOR: Command = Command::custom("tvdocker.theme_edit");
+
+/// Docker ▸ Daemon… : open the daemon picker.
+pub const CMD_DAEMON: Command = Command::custom("tvdocker.daemon");
+/// The daemon picker's answer.
+pub const CMD_DAEMON_SUBMIT: Command = Command::custom("tvdocker.daemon_submit");
 /// The Settings window's save key (F2 — the "the action for this window"
 /// convention; Logs uses F7, Images F2).
 pub const CMD_SETTINGS_SAVE: Command = Command::custom("tvdocker.settings_save");
@@ -534,6 +539,8 @@ pub fn app_menu() -> Menu {
                 .command("~V~olumes", CMD_OPEN_VOLUMES)
                 .command("~E~vents", CMD_OPEN_EVENTS)
                 .command("~S~tatistics", CMD_OPEN_STATISTICS)
+                .separator()
+                .command("~D~aemon…", CMD_DAEMON)
         })
         .submenu("~W~indows", alt('w'), |m| {
             m.command("~S~ize/Move", Command::RESIZE)
@@ -771,12 +778,15 @@ pub fn build(
 /// `Status`, and `None` — a placeholder repository with nothing published —
 /// says nothing at all. Pure, so the routing rule is testable without a
 /// network round trip.
-fn background_update_msg(result: &anyhow::Result<domain::update::Outcome>) -> Option<AppMsg> {
+fn background_update_msg(
+    dgen: u64,
+    result: &anyhow::Result<domain::update::Outcome>,
+) -> Option<AppMsg> {
     domain::update::status_text(env!("CARGO_PKG_VERSION"), result).map(|text| {
         if result.is_err() {
-            AppMsg::TaskError(text)
+            AppMsg::TaskError { dgen, message: text }
         } else {
-            AppMsg::Status(text)
+            AppMsg::Status { dgen, message: text }
         }
     })
 }
@@ -878,16 +888,36 @@ pub fn run_program_with(
 /// program → loop. The poll interval comes from the config (—
 /// honored, not hardcoded) and the parse error surfaces as the §10
 /// startup message box.
-pub async fn run(filter: Option<String>) -> anyhow::Result<()> {
+pub async fn run(filter: Option<String>, daemon: Option<String>) -> anyhow::Result<()> {
     let (mut config, parse_err) = domain::config::TvdockerConfig::load();
     config.polling.clamp();
+
+    // Resolve the active daemon before spawning pollers/tasks.
+    let docker_config_dir = domain::docker::daemon::docker_config_dir();
+    let env_context = std::env::var("DOCKER_CONTEXT").ok();
+    let current_context = domain::docker::daemon::current_context_name(&docker_config_dir);
+    let (entry, warning) = domain::docker::daemon::resolve_selection(
+        daemon.as_deref(),
+        config.daemon.as_deref(),
+        env_context.as_deref(),
+        current_context.as_deref(),
+        &docker_config_dir,
+    )
+    .map_err(anyhow::Error::msg)?;
+    domain::docker::client::set_active(entry.target.clone());
+    // Build core after set_active so AppCore::new() captures the active generation.
     let core = Rc::new(RefCell::new(AppCore::new()));
+    core.borrow_mut().daemon_label = entry.name.clone();
+    if let Some(w) = warning {
+        core.borrow_mut().info = Some(w);
+    }
+
     let backend = CrosstermBackend::new()?;
     let (task_tx, task_rx) = mpsc::unbounded_channel::<TaskReq>();
     let (program, app_tx, action_tx) = build(
         Box::new(backend),
         Box::new(SystemClock::new()),
-        core,
+        Rc::clone(&core),
         filter.as_deref(),
         task_tx.clone(),
     );
@@ -903,34 +933,39 @@ pub async fn run(filter: Option<String>) -> anyhow::Result<()> {
         app_tx.clone(),
         action_tx.subscribe(),
         config.polling.containers_ms,
+        domain::docker::client::subscribe(),
     );
     domain::docker::poller::spawn_list(
         app_tx.clone(),
         action_tx.subscribe(),
         config.polling.images_ms,
+        domain::docker::client::subscribe(),
         |d| async move { domain::docker::images::list_images(&d).await },
-        AppMsg::Images,
+        |dgen, list| AppMsg::Images { dgen, list },
     );
     domain::docker::poller::spawn_list(
         app_tx.clone(),
         action_tx.subscribe(),
         config.polling.networks_ms,
+        domain::docker::client::subscribe(),
         |d| async move { domain::docker::networks::list_networks(&d).await },
-        AppMsg::Networks,
+        |dgen, list| AppMsg::Networks { dgen, list },
     );
     domain::docker::poller::spawn_list(
         app_tx.clone(),
         action_tx.subscribe(),
         config.polling.volumes_ms,
+        domain::docker::client::subscribe(),
         |d| async move { domain::docker::volumes::list_volumes(&d).await },
-        AppMsg::Volumes,
+        |dgen, list| AppMsg::Volumes { dgen, list },
     );
     domain::docker::poller::spawn_list(
         app_tx.clone(),
         action_tx.subscribe(),
         config.polling.statistics_ms,
+        domain::docker::client::subscribe(),
         |d| async move { domain::docker::statistics::list_statistics(&d).await },
-        AppMsg::Statistics,
+        |dgen, list| AppMsg::Statistics { dgen, list },
     );
     // OPTIONAL background check: `check_updates = true` asks once
     // per start, OFF the UI thread (ureq blocks), and reports through the
@@ -946,12 +981,12 @@ pub async fn run(filter: Option<String>) -> anyhow::Result<()> {
                 Ok(result) => result,
                 Err(join) => Err(anyhow::anyhow!("update check: {join}")),
             };
-            if let Some(msg) = background_update_msg(&outcome) {
+            if let Some(msg) = background_update_msg(domain::docker::client::generation(), &outcome) {
                 let _ = tx.send(msg).await;
             }
         });
     }
-    domain::docker::poller::spawn_events(app_tx); // moves the last handle
+    domain::docker::poller::spawn_events(app_tx, domain::docker::client::subscribe()); // moves the last handle
     run_program_for(program, parse_err, &task_tx);
     Ok(())
 }
@@ -1169,18 +1204,18 @@ mod tests {
     /// line that reads like success.
     #[test]
     fn a_background_update_failure_latches_as_an_error() {
-        let err = background_update_msg(&Err(anyhow::anyhow!("timeout")));
+        let err = background_update_msg(1, &Err(anyhow::anyhow!("timeout")));
         assert!(
-            matches!(err, Some(AppMsg::TaskError(_))),
+            matches!(err, Some(AppMsg::TaskError { .. })),
             "an error latches as an error"
         );
-        let ok = background_update_msg(&Ok(domain::update::Outcome::UpToDate));
+        let ok = background_update_msg(1, &Ok(domain::update::Outcome::UpToDate));
         assert!(
-            matches!(ok, Some(AppMsg::Status(_))),
+            matches!(ok, Some(AppMsg::Status { .. })),
             "success latches as info"
         );
         assert!(
-            background_update_msg(&Ok(domain::update::Outcome::NoReleaseYet)).is_none(),
+            background_update_msg(1, &Ok(domain::update::Outcome::NoReleaseYet)).is_none(),
             "a placeholder repo that published nothing stays silent"
         );
     }

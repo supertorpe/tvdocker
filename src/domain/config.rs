@@ -326,6 +326,10 @@ pub struct TvdockerConfig {
     /// (`classic`/`dark`/`light`/`terminal`) replaces that preset.
     #[serde(default)]
     pub themes: HashMap<String, crate::domain::theme::ThemeDef>,
+    /// The selected Docker daemon (context name or raw endpoint). `None` =
+    /// follow Docker's current context / local defaults.
+    #[serde(default)]
+    pub daemon: Option<String>,
 }
 
 impl Default for TvdockerConfig {
@@ -342,6 +346,7 @@ impl Default for TvdockerConfig {
             llm: None,
             theme: None,
             themes: Default::default(),
+            daemon: None,
         }
     }
 }
@@ -447,6 +452,17 @@ impl TvdockerConfig {
         std::fs::write(path, out).map_err(|e| e.to_string())
     }
 
+    /// Persist ONLY the top-level `daemon = "…"` line, leaving the rest of
+    /// the file byte-identical (same contract as [`set_theme_in_file`]).
+    pub fn set_daemon_in_file(path: &Path, name: &str) -> Result<(), String> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let out = rewrite_daemon_line(&text, name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, out).map_err(|e| e.to_string())
+    }
+
     /// Read one table's persisted column layout, if any.
     pub fn column_layout(&self, key: &str) -> Option<&ColumnLayoutCfg> {
         self.column_layouts.get(key)
@@ -474,10 +490,10 @@ impl TvdockerConfig {
     }
 }
 
-/// Is this line a top-level `theme = …` assignment? (`themes`, `theme_extra`
-/// and commented-out lines are NOT.)
-fn is_theme_assignment(line: &str) -> bool {
-    let Some(rest) = line.trim_start().strip_prefix("theme") else {
+/// Is this line a top-level `<key> = …` assignment? (`key_extra` and
+/// commented-out lines are NOT.)
+fn is_root_key_assignment(line: &str, key: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix(key) else {
         return false;
     };
     if rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
@@ -486,17 +502,16 @@ fn is_theme_assignment(line: &str) -> bool {
     rest.trim_start().starts_with('=')
 }
 
-/// The pure half of [`TvdockerConfig::set_theme_in_file`]:
-///
-/// * only the ROOT section (before the first `[table]` header) is searched,
-///   so `theme` can never be written *inside* `[containers]`;
-/// * an existing line keeps its indentation and its trailing comment, and
-///   only the value is replaced;
-/// * a missing line is inserted after the last non-blank root line (or at the
-///   very top when the file opens with a table);
-/// * everything else — blank lines, tables, comments — is untouched, and the
-///   presence/absence of a final newline is preserved.
-pub fn rewrite_theme_line(text: &str, name: &str) -> String {
+/// Is this line a top-level `daemon = …` assignment? (`daemons`,
+/// commented-out lines are NOT.)
+pub fn is_daemon_assignment(line: &str) -> bool {
+    is_root_key_assignment(line, "daemon")
+}
+
+/// Rewrite (or insert) a top-level `<key> = "<value>"` line, byte-preserving
+/// everything else. Only the ROOT section (before the first `[table]` header)
+/// is searched; an existing line keeps its indentation and trailing comment.
+fn rewrite_root_key_line(text: &str, key: &str, value: &str) -> String {
     let had_trailing_nl = text.is_empty() || text.ends_with('\n');
     let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
     if had_trailing_nl && lines.last().is_some_and(|l| l.is_empty()) {
@@ -506,10 +521,10 @@ pub fn rewrite_theme_line(text: &str, name: &str) -> String {
         .iter()
         .position(|l| l.trim_start().starts_with('['))
         .unwrap_or(lines.len());
-    let quoted = format!("theme = \"{name}\"");
+    let quoted = format!("{key} = \"{value}\"");
     if let Some(i) = lines[..root_end]
         .iter()
-        .position(|l| is_theme_assignment(l))
+        .position(|l| is_root_key_assignment(l, key))
     {
         let old = lines[i].clone();
         let indent: String = old.chars().take_while(|c| c.is_whitespace()).collect();
@@ -549,6 +564,26 @@ pub fn rewrite_theme_line(text: &str, name: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The pure half of [`TvdockerConfig::set_theme_in_file`]:
+///
+/// * only the ROOT section (before the first `[table]` header) is searched,
+///   so `theme` can never be written *inside* `[containers]`;
+/// * an existing line keeps its indentation and its trailing comment, and
+///   only the value is replaced;
+/// * a missing line is inserted after the last non-blank root line (or at the
+///   very top when the file opens with a table);
+/// * everything else — blank lines, tables, comments — is untouched, and the
+///   presence/absence of a final newline is preserved.
+pub fn rewrite_theme_line(text: &str, name: &str) -> String {
+    rewrite_root_key_line(text, "theme", name)
+}
+
+/// The pure half of [`TvdockerConfig::set_daemon_in_file`]: same
+/// byte-preserving, root-only line edit as [`rewrite_theme_line`].
+pub fn rewrite_daemon_line(text: &str, name: &str) -> String {
+    rewrite_root_key_line(text, "daemon", name)
 }
 
 /// A TOML bare key when the name allows it, otherwise a quoted key.
@@ -1810,5 +1845,92 @@ mod tests {
         assert_eq!(cfg.layout[0].column, 2);
         assert!(cfg.layout[1].hidden);
         assert_eq!(cfg.to_states(), states, "round trip");
+    }
+
+    #[test]
+    fn daemon_defaults_and_deserializes() {
+        let cfg = TvdockerConfig::default();
+        assert_eq!(cfg.daemon, None);
+        let path = tmpfile("daemon = \"kata\"\n");
+        let (c, err) = TvdockerConfig::load_from(&path);
+        assert_eq!(err, None);
+        assert_eq!(c.daemon.as_deref(), Some("kata"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rewrite_daemon_replaces_the_value_and_keeps_comment_indent_and_the_rest() {
+        let text =
+            "# my config\n  daemon = \"default\"   # the default one\nfoo = 1\n\n[mouse]\nx = true\n";
+        let out = rewrite_daemon_line(text, "kata");
+        assert_eq!(
+            out,
+            "# my config\n  daemon = \"kata\"   # the default one\nfoo = 1\n\n[mouse]\nx = true\n",
+            "only the value changes — byte-identical elsewhere"
+        );
+    }
+
+    #[test]
+    fn rewrite_daemon_inserts_at_the_end_of_the_root_section() {
+        let text = "check_updates = true\n\n# a note\n\n[containers]\nbash = \"zsh\"\n";
+        let out = rewrite_daemon_line(text, "kata");
+        assert_eq!(
+            out,
+            "check_updates = true\ndaemon = \"kata\"\n\n# a note\n\n[containers]\nbash = \"zsh\"\n",
+            "after the last non-blank root line, before the table"
+        );
+    }
+
+    #[test]
+    fn rewrite_daemon_ignores_lookalikes_and_keeps_a_file_without_a_final_newline() {
+        let text = "# daemon = \"old\"\ndaemons = 1\n\n[containers]\ndaemon = \"inner\"";
+        let out = rewrite_daemon_line(text, "kata");
+        assert_eq!(
+            out,
+            "# daemon = \"old\"\ndaemons = 1\ndaemon = \"kata\"\n\n[containers]\ndaemon = \"inner\"",
+            "only a real root assignment counts; no trailing newline invented"
+        );
+        assert!(!out.ends_with('\n'), "trailing newline preserved as absent");
+    }
+
+    #[test]
+    fn rewrite_daemon_handles_a_file_that_opens_with_a_table_and_an_empty_file() {
+        assert_eq!(
+            rewrite_daemon_line("[containers]\nbash = \"zsh\"\n", "kata"),
+            "daemon = \"kata\"\n[containers]\nbash = \"zsh\"\n"
+        );
+        assert_eq!(rewrite_daemon_line("", "kata"), "daemon = \"kata\"\n");
+        assert_eq!(
+            rewrite_daemon_line("daemon = \"a\"", "b"),
+            "daemon = \"b\"",
+            "single line, no final newline"
+        );
+    }
+
+    #[test]
+    fn rewrite_daemon_never_lands_inside_a_multi_line_value() {
+        let text = "mouse = true\nextras = [\n  \"a\",\n]\n\n[containers]\nbash = \"zsh\"\n";
+        assert_eq!(
+            rewrite_daemon_line(text, "kata"),
+            "mouse = true\ndaemon = \"kata\"\nextras = [\n  \"a\",\n]\n\n[containers]\nbash = \"zsh\"\n"
+        );
+    }
+
+    #[test]
+    fn set_daemon_in_file_writes_only_the_selection_line() {
+        let path = tmpfile("mouse = true\n\n[containers]\nbash = \"zsh\"\n");
+        TvdockerConfig::set_daemon_in_file(&path, "kata").expect("write");
+        let back = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            back,
+            "mouse = true\ndaemon = \"kata\"\n\n[containers]\nbash = \"zsh\"\n"
+        );
+        TvdockerConfig::set_daemon_in_file(&path, "default").expect("write");
+        let back = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            back,
+            "mouse = true\ndaemon = \"default\"\n\n[containers]\nbash = \"zsh\"\n"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

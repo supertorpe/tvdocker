@@ -203,7 +203,7 @@ mod tests {
     }
 
     fn bump(core: &Rc<RefCell<AppCore>>, id: &str, name: &str, lines: Vec<&str>) {
-        core.borrow_mut().apply(AppMsg::Details {
+        core.borrow_mut().apply(AppMsg::Details { dgen: u64::MAX,
             id: id.to_string(),
             details: Details {
                 name: name.to_string(),

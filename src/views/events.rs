@@ -98,7 +98,7 @@ mod tests {
     fn rows_are_newest_first_with_stable_seq_ids() {
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(AppMsg::Events(vec![event("create"), event("start")]));
+            .apply(AppMsg::Events { dgen: u64::MAX, batch: vec![event("create"), event("start")] });
         let rows = rows(&core.borrow());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "2", "newest FIRST");

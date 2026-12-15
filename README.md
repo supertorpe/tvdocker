@@ -46,7 +46,7 @@ Everything runs in the pinned container — no host toolchain required:
 - **Self-update** — Help ▸ **Check for updates…** queries the GitHub releases and can download and install the matching asset; an optional startup check only posts a status-line notice
 - **Keyboard-first** — every action is reachable from the keyboard; the status line shows the focused window's contextual shortcuts and hides under `F10`; mouse scrolling and right-click are supported
 - **Fast & resilient** — async polling keeps the UI non-blocking, logs and events use bounded ring buffers, and Docker reconnection is reported in the status line instead of crashing when the daemon is down
-- **CLI** — `--help`/`-h`, `--version`/`-V`, and an optional `<search_text>` that pre-fills the Containers filter
+- **CLI** — `--help`/`-h`, `--version`/`-V`, `--daemon <name|host>` to pick a Docker daemon for one run, and an optional `<search_text>` that pre-fills the Containers filter
 
 ## Windows
 
@@ -104,9 +104,25 @@ The assets are named `tvdocker_<version>_<target-triple>.<ext>` (`.tar.gz` every
 
 Re-run it manually from a `v*` tag (Actions → Release → Run workflow); the tag name becomes the release name *and* the version in the asset names.
 
+## Docker daemon
+
+tvdocker normally follows the same default as the Docker CLI: the local
+daemon (Docker's `default` context, which also honors `DOCKER_HOST`).
+
+- **Switch live:** `Docker ▸ Daemon…` lists the Docker contexts known on this
+  machine and reconnects the whole app to the one you pick.
+- **One run:** `tvdocker --daemon <name|host>` selects a context name or a raw
+  endpoint (for example `unix:///run/docker-kata.sock`) for that run only.
+- **Persist:** set `daemon = "name"` in `tvdocker.toml` (Options ▸ Settings…)
+  to make a daemon the default for future runs.
+
+Precedence: `--daemon` > config `daemon` > `DOCKER_CONTEXT` > current Docker
+context > `default`.
+
 ## CLI
 
 ```sh
-tvdocker [--help|-h] [--version|-V] [<search_text>]
+tvdocker [--daemon <name|host>] [--help|-h] [--version|-V] [<search_text>]
 ```
-The positional argument pre-fills the Containers window filter.
+The positional argument pre-fills the Containers window filter. `--daemon`
+accepts a Docker context name or a raw endpoint.

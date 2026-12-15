@@ -1042,8 +1042,8 @@ mod tests {
                 size: 0,
             })
             .collect();
-        core.borrow_mut().apply(AppMsg::Volumes(rows));
-        core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+        core.borrow_mut().apply(AppMsg::Volumes { dgen: u64::MAX, list: rows });
+        core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
         core
     }
 
@@ -1064,14 +1064,14 @@ mod tests {
         assert_eq!(w.table_ids(), vec!["alpha", "beta"], "initial rows");
 
         // A poll lands: core changes, bridge broadcasts REFRESH.
-        core.borrow_mut().apply(AppMsg::Volumes(vec![
+        core.borrow_mut().apply(AppMsg::Volumes { dgen: u64::MAX, list: vec![
             crate::domain::docker::volumes::VolumeEntry {
                 name: "gamma".into(),
                 driver: "local".into(),
                 mountpoint: String::new(),
                 size: 0,
             },
-        ]));
+        ] });
         send_event(
             &mut w,
             Event::Broadcast {
@@ -1156,11 +1156,11 @@ mod tests {
                 health: String::new(),
             }
         };
-        core.borrow_mut().apply(AppMsg::Containers(vec![
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
             row("id1", "web", "running"),
             row("id2", "db", "exited"),
             row("id3", "cache", "running"),
-        ]));
+        ] });
         let mut w = crate::views::containers::build(
             core,
             Rect::new(2, 1, 78, 23),
@@ -1222,11 +1222,11 @@ mod tests {
                 health: String::new(),
             }
         };
-        core.borrow_mut().apply(AppMsg::Containers(vec![
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
             row("id1", "web", "running"),
             row("id2", "db", "exited"),
             row("id3", "cache", "running"),
-        ]));
+        ] });
         let mut w = crate::views::containers::build(
             core,
             Rect::new(2, 1, 78, 23),
@@ -1293,7 +1293,7 @@ mod tests {
     #[test]
     fn two_hop_diagnose_mints_the_cursor_row_and_posts_the_desktop_command() {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Containers(vec![
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
             crate::domain::docker::containers::ContainerSummary {
                 id: "id-a".into(),
                 name: "web".into(),
@@ -1305,8 +1305,8 @@ mod tests {
                 project: String::new(),
                 health: String::new(),
             },
-        ]));
-        core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+        ] });
+        core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
         let mut w = crate::views::containers::build(
             Rc::clone(&core),
             Rect::new(2, 1, 78, 23),
@@ -1338,14 +1338,14 @@ mod tests {
     #[test]
     fn two_hop_image_explorer_mints_the_cursor_row_and_posts_the_opener() {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Images(vec![
+        core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
             crate::domain::docker::images::ImageEntry {
                 id: "sha256:abc".into(),
                 repository: "alpine".into(),
                 tag: "latest".into(),
                 size: 1_000,
             },
-        ]));
+        ] });
         let mut w = crate::views::images::build(
             Rc::clone(&core),
             Rect::new(2, 1, 78, 23),
@@ -1376,14 +1376,14 @@ mod tests {
     #[test]
     fn two_hop_image_layers_mints_the_cursor_row_and_posts_the_opener() {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Images(vec![
+        core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
             crate::domain::docker::images::ImageEntry {
                 id: "sha256:abc".into(),
                 repository: "alpine".into(),
                 tag: "latest".into(),
                 size: 1_000,
             },
-        ]));
+        ] });
         let mut w = crate::views::images::build(
             Rc::clone(&core),
             Rect::new(2, 1, 78, 23),
@@ -1414,7 +1414,7 @@ mod tests {
     #[test]
     fn two_hop_image_mints_the_cursor_container_and_posts_the_desktop_opener() {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Containers(vec![
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
             crate::domain::docker::containers::ContainerSummary {
                 id: "id-a".into(),
                 name: "web".into(),
@@ -1426,7 +1426,7 @@ mod tests {
                 project: String::new(),
                 health: String::new(),
             },
-        ]));
+        ] });
         let mut w = crate::views::containers::build(
             Rc::clone(&core),
             Rect::new(2, 1, 78, 23),
@@ -1459,7 +1459,7 @@ mod tests {
     #[test]
     fn focus_broadcast_moves_the_images_cursor_and_is_inert_elsewhere() {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Images(vec![
+        core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
             crate::domain::docker::images::ImageEntry {
                 id: "sha256:aaa".into(),
                 repository: "nginx".into(),
@@ -1472,7 +1472,7 @@ mod tests {
                 tag: "latest".into(),
                 size: 1_000,
             },
-        ]));
+        ] });
         let broadcast = |w: &mut ResourceWindow, core: &Rc<RefCell<AppCore>>| {
             core.borrow_mut()
                 .set_focus_request("sha256:bbb".to_string());
@@ -1508,7 +1508,7 @@ mod tests {
         let containers_core = Rc::new(RefCell::new(AppCore::new()));
         containers_core
             .borrow_mut()
-            .apply(AppMsg::Containers(vec![]));
+            .apply(AppMsg::Containers { dgen: u64::MAX, list: vec![] });
         let mut containers = crate::views::containers::build(
             Rc::clone(&containers_core),
             Rect::new(2, 1, 78, 23),

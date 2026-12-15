@@ -148,7 +148,7 @@ mod tests {
         rows: Vec<crate::domain::docker::containers::ContainerSummary>,
     ) -> Rc<RefCell<AppCore>> {
         let core = Rc::new(RefCell::new(AppCore::new()));
-        core.borrow_mut().apply(AppMsg::Containers(rows));
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: rows });
         core
     }
 
@@ -170,9 +170,9 @@ mod tests {
         let (mut w, _open) = window(core.clone(), None);
         assert_eq!(w.table_ids(), vec!["id1", "id2"], "initial rows");
         // A poll lands: core changes, bridge broadcasts REFRESH.
-        core.borrow_mut().apply(AppMsg::Containers(vec![container(
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![container(
             "id3", "cache", "running",
-        )]));
+        )] });
         send_event(
             &mut w,
             Event::Broadcast {
@@ -195,21 +195,21 @@ mod tests {
         ]);
         // The poller sends Connection(Up) with a successful list (message
         // order in spawn_containers) — mirror it.
-        core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+        core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
         let (mut w, _open) = window(core.clone(), None);
         let out = text(&render_view(76, 23, &mut w));
         assert!(out.contains("2 / 2 shown"), "shown/total counts: {out:?}");
 
         core.borrow_mut()
-            .apply(AppMsg::Connection(Connection::Down { error: "x".into() }));
+            .apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Down { error: "x".into() } });
         let out = text(&render_view(76, 23, &mut w));
         assert!(
             out.contains("Docker unreachable — retrying…"),
             "empty state: {out:?}"
         );
 
-        core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
-        core.borrow_mut().apply(AppMsg::Containers(vec![]));
+        core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
+        core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![] });
         let out = text(&render_view(76, 23, &mut w));
         assert!(out.contains("No containers."), "empty list: {out:?}");
     }

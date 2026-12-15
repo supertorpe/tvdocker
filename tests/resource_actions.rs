@@ -66,7 +66,7 @@ fn start(rows: Vec<ContainerSummary>) -> (Program, HeadlessHandle, Rc<RefCell<Ap
     let (backend, screen) = HeadlessBackend::new(80, 25);
     let (shared, _clock) = SharedClock::new(0);
     let core = Rc::new(RefCell::new(AppCore::new()));
-    core.borrow_mut().apply(AppMsg::Containers(rows));
+    core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: rows });
     let (task_tx, task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mut program, _app_tx, _action_tx) = app::build(
         Box::new(backend),
@@ -110,7 +110,7 @@ fn start_with_stats() -> (Program, HeadlessHandle, Rc<RefCell<AppCore>>, TaskRx)
     let (mut program, screen, core, task_rx) =
         start(vec![container_state("id-web", "web", "running")]);
     core.borrow_mut()
-        .apply(AppMsg::Statistics(vec![stats_row("id-web", "web")]));
+        .apply(AppMsg::Statistics { dgen: u64::MAX, list: vec![stats_row("id-web", "web")] });
     screen.push_event(Event::Command(app::CMD_OPEN_STATISTICS));
     pump(&mut program, 10);
     (program, screen, core, task_rx)
@@ -276,7 +276,7 @@ fn the_stats_menu_offers_stop_for_its_running_container() {
     let (mut program, screen, core, _task_rx) = start_with_stats();
     // The containers list lags behind (or lost the row meanwhile): the
     // stats row itself still knows its container is running.
-    core.borrow_mut().apply(AppMsg::Containers(vec![]));
+    core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![] });
     pump(&mut program, 3);
     screen.push_key(
         Key::F(10),
@@ -301,10 +301,10 @@ fn the_stats_menu_offers_stop_for_its_running_container() {
 #[test]
 fn the_stats_menu_image_jump_opens_the_container_image() {
     let (mut program, screen, core, mut task_rx) = start_with_stats();
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         image_row("sha256:other", "zzz", "1"),
         image_row("sha256:img", "nginx", "1.27"),
-    ]));
+    ] });
     pump(&mut program, 3);
     screen.push_key(
         Key::F(10),
@@ -491,11 +491,11 @@ fn delete_confirm_yes_removes_exactly_the_targets() {
 fn a_cancelled_images_delete_does_not_stain_the_next_delete() {
     // Review Focus #4: cancel an IMAGES delete (drops targets AND kind)…
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 3);
     screen.push_key(Key::Delete, KeyModifiers::default());
@@ -730,10 +730,10 @@ fn f4_with_several_shells_open_opens_another_without_asking() {
 #[test]
 fn images_del_batch_removes_exactly_the_selection() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         image_row("sha256:aaa", "nginx", "1.27"),
         image_row("sha256:bbb", "redis", "7"),
-    ]));
+    ] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 3);
     screen.push_key(Key::Char(' '), KeyModifiers::default());
@@ -759,7 +759,7 @@ fn images_del_batch_removes_exactly_the_selection() {
 fn networks_del_confirms_then_sends_remove_network() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
     core.borrow_mut()
-        .apply(AppMsg::Networks(vec![network_row("net1", "bridge")]));
+        .apply(AppMsg::Networks { dgen: u64::MAX, list: vec![network_row("net1", "bridge")] });
     screen.push_event(Event::Command(app::CMD_OPEN_NETWORKS));
     pump(&mut program, 3);
     screen.push_key(Key::Delete, KeyModifiers::default());
@@ -779,7 +779,7 @@ fn networks_del_confirms_then_sends_remove_network() {
 fn volumes_menu_delete_sends_remove_volume() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
     core.borrow_mut()
-        .apply(AppMsg::Volumes(vec![volume_row("data")]));
+        .apply(AppMsg::Volumes { dgen: u64::MAX, list: vec![volume_row("data")] });
     screen.push_event(Event::Command(app::CMD_OPEN_VOLUMES));
     pump(&mut program, 3);
     // Right-click the row, hot-letter 'x' → Delete.
@@ -801,11 +801,11 @@ fn volumes_menu_delete_sends_remove_volume() {
 #[test]
 fn images_menu_prune_confirms_and_queues_prune_once() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 3);
     right_click(&screen, 12, 7); // the cascaded window sits one row lower
@@ -828,11 +828,11 @@ fn images_menu_dangling_confirms_and_queues_the_sweep_once() {
     // host-mutating sweep never executes — only the queued request is
     // asserted.
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 3);
     right_click(&screen, 12, 7); // the cascaded window sits one row lower
@@ -851,11 +851,11 @@ fn images_menu_dangling_confirms_and_queues_the_sweep_once() {
 #[test]
 fn images_f2_opens_the_run_form_and_submits_its_values() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     // The status def switches on an IDLE pass; measured: the Images def
     // ("F2 Run…") lands at the 9th pump after the open command (the nested
@@ -893,11 +893,11 @@ fn run_submit_unedited_never_writes_the_config() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
     let cfg = tvdocker::domain::config::TvdockerConfig::path();
     let before = std::fs::read_to_string(&cfg).ok();
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     // The Images def lands at pump 9 (measured — see images_f2…). At
     // pump 3 F2 would hit the stale Containers def and open Logs
@@ -931,11 +931,11 @@ fn run_submit_unedited_never_writes_the_config() {
 #[test]
 fn run_form_esc_sends_nothing() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![image_row(
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![image_row(
         "sha256:aaa",
         "nginx",
         "1.27",
-    )]));
+    )] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 10); // the Images def lands at pump 9 (measured)
     screen.push_key(Key::F(2), KeyModifiers::default());
@@ -961,10 +961,10 @@ fn run_form_esc_sends_nothing() {
 #[test]
 fn image_menu_jump_opens_images_with_the_container_image_under_the_cursor() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         image_row("sha256:other", "zzz", "1"),
         image_row("sha256:img", "nginx", "1.27"),
-    ]));
+    ] });
     right_click(&screen, 12, 6); // ROW 1 (webalpha)
     pump(&mut program, 3);
     screen.push_key(Key::Char('i'), KeyModifiers::default()); // ~I~mage
@@ -1005,10 +1005,10 @@ fn image_menu_jump_still_opens_images_when_the_image_is_gone() {
 #[test]
 fn image_menu_jump_moves_the_cursor_in_an_already_open_images_window() {
     let (mut program, screen, core, mut task_rx) = start(two_rows());
-    core.borrow_mut().apply(AppMsg::Images(vec![
+    core.borrow_mut().apply(AppMsg::Images { dgen: u64::MAX, list: vec![
         image_row("sha256:other", "zzz", "1"),
         image_row("sha256:img", "nginx", "1.27"),
-    ]));
+    ] });
     screen.push_event(Event::Command(app::CMD_OPEN_IMAGES));
     pump(&mut program, 12); // Images window open + def landed
     // Jump from the Containers window (F6 Next cycles back to it).

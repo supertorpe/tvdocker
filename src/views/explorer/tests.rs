@@ -164,7 +164,7 @@ fn build_requests_both_initial_listings() {
 #[test]
 fn applied_listing_renders_rows_and_a_parent_row() {
     let (mut w, core, _rx) = window();
-    core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir {
+    core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "c1".into(),
         target: ExplorerTarget::Container("c1".into()),
         path: "/".into(),
@@ -191,7 +191,7 @@ fn applied_listing_ignores_a_stale_path_response() {
     // Review Focus #1: a listing taken at another path must not
     // clobber the panel the user has since navigated to.
     let (mut w, core, _rx) = window();
-    core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir {
+    core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "c1".into(),
         target: ExplorerTarget::Container("c1".into()),
         path: "/app".into(),
@@ -275,7 +275,7 @@ fn enter_descends_backspace_climbs_and_requests_relist() {
     let (mut w, _core, mut rx) = window();
     core_seed_host(&mut w, &mut rx); // drain the two build requests
     send(&mut w, Key::Tab); // the seeded listing lives on the REMOTE panel
-    w.core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir {
+    w.core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir { dgen: u64::MAX,
         key: "c1".into(),
         target: ExplorerTarget::Container("c1".into()),
         path: "/".into(),
@@ -538,10 +538,24 @@ fn del_on_the_host_panel_queues_a_host_delete_in_a_container_window() {
 fn drop_stops_the_volume_helper_but_never_a_container_explorer() {
     // Review Focus #3: every volume-window close must stop its
     // helper; a container explorer must never send the request.
+    // The cleanup must target the daemon that created the helper, even if
+    // the active daemon was switched before the window closed.
+    let _guard = crate::domain::docker::client::test_lock();
+    let original = crate::domain::docker::client::active();
+    let origin_daemon =
+        crate::domain::docker::daemon::DaemonTarget::Unix(std::path::PathBuf::from(
+            "/tmp/tvdocker-origin.sock",
+        ));
+    let other_daemon =
+        crate::domain::docker::daemon::DaemonTarget::Unix(std::path::PathBuf::from(
+            "/tmp/tvdocker-other.sock",
+        ));
+    crate::domain::docker::client::set_active(origin_daemon.clone());
+
     let core = Rc::new(RefCell::new(AppCore::new()));
     let (tx, mut rx) = mpsc::unbounded_channel::<TaskReq>();
     let open = Rc::new(RefCell::new(false));
-    drop(build(
+    let w = build(
         Rc::clone(&core),
         Rect::new(0, 0, 76, 23),
         "vol:data".into(),
@@ -549,19 +563,25 @@ fn drop_stops_the_volume_helper_but_never_a_container_explorer() {
         "data".into(),
         Rc::clone(&open),
         tx,
-    ));
+    );
+    // Simulate a daemon switch after the window was opened.
+    crate::domain::docker::client::set_active(other_daemon);
+    drop(w);
+
     let mut saw_list = false;
     let mut saw_stop = false;
     while let Ok(req) = rx.try_recv() {
         match req {
-            TaskReq::RemoveVolumeHelper { ref name } => {
+            TaskReq::RemoveVolumeHelper { ref name, ref daemon } => {
                 assert_eq!(name, "data");
+                assert_eq!(daemon, &origin_daemon);
                 saw_stop = true;
             }
             TaskReq::ExplorerList { .. } => saw_list = true,
             _ => {}
         }
     }
+    crate::domain::docker::client::set_active(original);
     assert!(saw_list && saw_stop, "list requested and helper stopped");
     assert!(!*open.borrow(), "Drop cleared the open flag");
 
@@ -587,7 +607,7 @@ fn drop_stops_the_volume_helper_but_never_a_container_explorer() {
 fn seed(w: &mut ExplorerWindow, target: ExplorerTarget, path: &str, entries: Vec<ExplorerEntry>) {
     let key = w.key.clone();
     let side_target = target;
-    w.core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir {
+    w.core.borrow_mut().apply(crate::core::AppMsg::ExplorerDir { dgen: u64::MAX,
         key,
         target: side_target,
         path: path.to_string(),
@@ -1025,15 +1045,24 @@ fn del_and_new_and_rename_are_inert_on_an_image_target() {
 /// Closing the window must stop the helper.
 #[test]
 fn drop_sends_remove_image_helper() {
+    let _guard = crate::domain::docker::client::test_lock();
+    let original = crate::domain::docker::client::active();
+    let origin_daemon =
+        crate::domain::docker::daemon::DaemonTarget::Unix(std::path::PathBuf::from(
+            "/tmp/tvdocker-image-origin.sock",
+        ));
+    crate::domain::docker::client::set_active(origin_daemon.clone());
     let (w, mut rx) = image_window();
+    crate::domain::docker::client::set_active(original);
     while rx.try_recv().is_ok() {} // drain the two build requests
     drop(w);
     assert!(
         matches!(
             rx.try_recv(),
-            Ok(TaskReq::RemoveImageHelper { image }) if image == "sha256:abc"
+            Ok(TaskReq::RemoveImageHelper { ref image, ref daemon })
+                if image == "sha256:abc" && daemon == &origin_daemon
         ),
-        "the window reaps its helper"
+        "the window reaps its helper on the originating daemon"
     );
 }
 

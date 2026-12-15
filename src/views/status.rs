@@ -23,10 +23,11 @@ use tv::{DrawCtx, Group, Rect, Role, StatusLine, View, ViewState, delegate};
 /// "checking…" instead.
 pub fn connection_label(core: &AppCore) -> Option<(String, Role)> {
     let (running, total) = core.counts();
+    let label = &core.daemon_label;
     match &core.connection {
-        Connection::Checking => Some(("checking…".to_string(), Role::Info)),
-        Connection::Up => Some((format!("connected {running}/{total}"), Role::Success)),
-        Connection::Down { .. } => Some(("retrying…".to_string(), Role::Warning)),
+        Connection::Checking => Some((format!("{label} · checking…"), Role::Info)),
+        Connection::Up => Some((format!("{label} · connected {running}/{total}"), Role::Success)),
+        Connection::Down { .. } => Some((format!("{label} · retrying…"), Role::Warning)),
     }
 }
 
@@ -220,23 +221,51 @@ mod tests {
                 .contains("checking"),
             "startup"
         );
-        c.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+        c.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
         assert_eq!(connection_label(&c.borrow()).unwrap().1, Role::Success);
         c.borrow_mut()
-            .apply(AppMsg::Connection(Connection::Down { error: "e".into() }));
+            .apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Down { error: "e".into() } });
         let (text, role) = connection_label(&c.borrow()).unwrap();
         assert!(text.contains("retrying"), "amber state: {text}");
         assert_eq!(role, Role::Warning);
     }
 
     #[test]
-    fn right_side_shows_state_and_counts_and_never_touches_left_items() {
+    fn connection_label_is_prefixed_with_daemon_label() {
         let c = core();
-        c.borrow_mut().apply(AppMsg::Connection(Connection::Up));
-        c.borrow_mut().apply(AppMsg::Containers(vec![
+        {
+            let mut core = c.borrow_mut();
+            core.daemon_label = "kata".into();
+        }
+        assert_eq!(
+            connection_label(&c.borrow()).unwrap().0,
+            "kata · checking…"
+        );
+        c.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
+        c.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
             summary_row("running"),
             summary_row("exited"),
-        ]));
+        ] });
+        assert_eq!(
+            connection_label(&c.borrow()).unwrap().0,
+            "kata · connected 1/2"
+        );
+        c.borrow_mut()
+            .apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Down { error: "e".into() } });
+        assert_eq!(
+            connection_label(&c.borrow()).unwrap().0,
+            "kata · retrying…"
+        );
+    }
+
+    #[test]
+    fn right_side_shows_state_and_counts_and_never_touches_left_items() {
+        let c = core();
+        c.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
+        c.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
+            summary_row("running"),
+            summary_row("exited"),
+        ] });
         let mut v = dynamic_status(Rect::new(0, 0, 80, 1), Rc::clone(&c)).unwrap();
         let out = text(&render_view(80, 1, &mut *v));
         assert!(out.contains("1/2"), "counts on the right: {out:?}");
@@ -336,8 +365,9 @@ mod tests {
         let out = text(&render_view(80, 1, v.as_mut()));
         assert!(out.contains("checking"), "baseline: {out:?}");
 
+        let g = c.borrow().daemon_gen;
         c.borrow_mut()
-            .apply(AppMsg::Status("Pruned 3 unused images".into()));
+            .apply(AppMsg::Status { dgen: g, message: "Pruned 3 unused images".into() });
         let mut v = dynamic_status(Rect::new(0, 0, 80, 1), Rc::clone(&c)).unwrap();
         let out = text(&render_view(80, 1, v.as_mut()));
         assert!(
@@ -347,7 +377,7 @@ mod tests {
         assert!(!out.contains('⚠'), "info carries NO marker: {out:?}");
 
         c.borrow_mut()
-            .apply(AppMsg::TaskError("remove image: no such image".into()));
+            .apply(AppMsg::TaskError { dgen: u64::MAX, message: "remove image: no such image".into() });
         let mut v = dynamic_status(Rect::new(0, 0, 80, 1), Rc::clone(&c)).unwrap();
         let out = text(&render_view(80, 1, v.as_mut()));
         assert!(out.contains('⚠'), "error is marked: {out:?}");
@@ -361,7 +391,8 @@ mod tests {
     #[test]
     fn a_long_right_side_message_clamps_instead_of_wrapping() {
         let c = core();
-        c.borrow_mut().apply(AppMsg::Status("x".repeat(200)));
+        let g = c.borrow().daemon_gen;
+        c.borrow_mut().apply(AppMsg::Status { dgen: g, message: "x".repeat(200) });
         let mut v = dynamic_status(Rect::new(0, 0, 80, 2), Rc::clone(&c)).unwrap();
         let out = text(&render_view(80, 2, v.as_mut()));
         let rows: Vec<&str> = out.lines().collect();

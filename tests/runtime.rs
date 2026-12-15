@@ -57,12 +57,12 @@ fn messages_flow_bridge_to_screen_with_status_and_rows() {
     // startup event (settle broadcast) — arming happens at the then-current
     // clock, so advancing first would push the deadline past the advance.
     pump(&mut program, 1);
-    app_tx.try_send(AppMsg::Connection(Connection::Up)).unwrap();
+    app_tx.try_send(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up }).unwrap();
     app_tx
-        .try_send(AppMsg::Containers(vec![
+        .try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![
             container_state("id1", "web", "running"),
             container_state("id2", "db", "exited"),
-        ]))
+        ] })
         .unwrap();
     clock.advance(60);
     // 6, not 4: timers collect only on an IDLE pass, and this window's
@@ -90,9 +90,9 @@ fn startup_with_docker_down_shows_retrying_and_recovers() {
     let (mut program, screen, clock, core, app_tx, _action) = start(None);
     pump(&mut program, 1); // arm the bridge timer at clock=0 (see above)
     app_tx
-        .try_send(AppMsg::Connection(Connection::Down {
+        .try_send(AppMsg::Connection { dgen: u64::MAX, state: Connection::Down {
             error: "no socket".into(),
-        }))
+        } })
         .unwrap();
     clock.advance(60);
     // 6, not 4: timers collect only on an IDLE pass, and this window's
@@ -105,11 +105,11 @@ fn startup_with_docker_down_shows_retrying_and_recovers() {
         "info row : {text:?}"
     );
 
-    app_tx.try_send(AppMsg::Connection(Connection::Up)).unwrap();
+    app_tx.try_send(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up }).unwrap();
     app_tx
-        .try_send(AppMsg::Containers(vec![container_state(
+        .try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![container_state(
             "id1", "web", "running",
-        )]))
+        )] })
         .unwrap();
     clock.advance(60);
     // 6, not 4: timers collect only on an IDLE pass, and this window's
@@ -129,10 +129,10 @@ fn cli_filter_prefills_the_filter_line_and_the_rows() {
     pump(&mut program, 1); // arm the bridge timer at clock=0
     // Rows arrive after startup; only the matching one may show .
     app_tx
-        .try_send(AppMsg::Containers(vec![
+        .try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![
             container_state("id1", "web", "running"),
             container_state("id2", "db", "exited"),
-        ]))
+        ] })
         .unwrap();
     clock.advance(60);
     // 6, not 4: timers collect only on an IDLE pass, and this window's
@@ -168,10 +168,10 @@ fn arrow_keys_cycle_the_sort_column_through_the_real_program() {
     let (mut program, screen, clock, _core, app_tx, _act) = start(None);
     pump(&mut program, 1); // arm the bridge timer at clock=0
     app_tx
-        .try_send(AppMsg::Containers(vec![
+        .try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![
             container_state("id1", "web", "running"),
             container_state("id2", "db", "exited"),
-        ]))
+        ] })
         .unwrap();
     clock.advance(60);
     pump(&mut program, 6);
@@ -228,7 +228,7 @@ fn appmsg_channel_is_bounded_and_drops_new_when_full() {
     let (_program, _screen, _clock, _core, app_tx, _act) = start(None);
     let mut kept = 0usize;
     for _ in 0..(app::APP_CHANNEL_CAP * 5) {
-        if app_tx.try_send(AppMsg::Connection(Connection::Up)).is_ok() {
+        if app_tx.try_send(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up }).is_ok() {
             kept += 1;
         }
     }
@@ -329,9 +329,9 @@ fn bridge_accepts_appcore_without_interface_changes() {
         source: None,
     });
     pump(&mut program, 2);
-    tx.try_send(AppMsg::Containers(vec![container_state(
+    tx.try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![container_state(
         "x", "y", "running",
-    )]))
+    )] })
     .unwrap();
     clock.advance(60);
     // 6, not 4: timers collect only on an IDLE pass, and this window's
@@ -351,9 +351,9 @@ fn tab_order_is_filter_then_table() {
     // one Tab lands on the FILTER.
     let (mut program, screen, _clock, _core, app_tx, _act) = start(None);
     app_tx
-        .try_send(AppMsg::Containers(vec![container_state(
+        .try_send(AppMsg::Containers { dgen: u64::MAX, list: vec![container_state(
             "id1", "web", "running",
-        )]))
+        )] })
         .unwrap();
     pump(&mut program, 3);
     screen.push_key(Key::Tab, KeyModifiers::default()); // table → filter
@@ -407,12 +407,12 @@ fn images_messages_flow_into_their_window_through_the_bridge() {
     pump(&mut program, 4);
     // A poll result arrives on the REAL bounded channel:
     app_tx
-        .try_send(AppMsg::Images(vec![ImageEntry {
+        .try_send(AppMsg::Images { dgen: u64::MAX, list: vec![ImageEntry {
             id: "sha256:aaaa11112222".into(),
             repository: "nginx".into(),
             tag: "1.27".into(),
             size: 1_500_000,
-        }]))
+        }] })
         .expect("channel open");
     clock.advance(60); // the bridge timer drains on its next tick
     pump(&mut program, 10); // timers collect on an idle pass; opening the

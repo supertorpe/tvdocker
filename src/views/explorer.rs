@@ -215,6 +215,8 @@ pub struct ExplorerWindow {
     task_tx: mpsc::UnboundedSender<TaskReq>,
     key: String,
     target: ExplorerTarget,
+    /// Daemon the helper (if any) was created on; cleanup must target it.
+    daemon: crate::domain::docker::daemon::DaemonTarget,
     open: Rc<RefCell<bool>>,
     host: Panel,
     remote: Panel,
@@ -574,12 +576,14 @@ pub fn build(
         Role::Info,
     )));
 
+    let daemon = crate::domain::docker::client::active();
     let window = ExplorerWindow {
         win,
         core,
         task_tx,
         key: key.clone(),
         target,
+        daemon,
         open,
         host: Panel {
             table: host_table,
@@ -1419,13 +1423,15 @@ impl Drop for ExplorerWindow {
         // The reopen-vs-focus flag (the Logs/Details pattern).
         *self.open.borrow_mut() = false;
         if let ExplorerTarget::Volume(name) = &self.target {
-            let _ = self
-                .task_tx
-                .send(TaskReq::RemoveVolumeHelper { name: name.clone() });
+            let _ = self.task_tx.send(TaskReq::RemoveVolumeHelper {
+                name: name.clone(),
+                daemon: self.daemon.clone(),
+            });
         }
         if let ExplorerTarget::Image(image_id) = &self.target {
             let _ = self.task_tx.send(TaskReq::RemoveImageHelper {
                 image: image_id.clone(),
+                daemon: self.daemon.clone(),
             });
         }
     }

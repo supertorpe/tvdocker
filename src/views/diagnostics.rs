@@ -319,12 +319,12 @@ mod tests {
     fn a_revision_refresh_invalidates_both_pane_selections() {
         let (core, run) = core_with("id-web");
         let text = "header\nabc def\nthird".to_string();
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: text.clone(),
         });
-        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook {
+        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text,
@@ -348,12 +348,12 @@ mod tests {
         );
 
         // A new analysis result replaces both vectors wholesale.
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: "fresh\nlines".into(),
         });
-        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook {
+        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: "new\nplaybook".into(),
@@ -380,12 +380,12 @@ mod tests {
     #[test]
     fn renders_analysis_and_playbook_after_a_run() {
         let (core, run) = core_with("id-web");
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: "disk is full".into(),
         });
-        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook {
+        core.borrow_mut().apply(AppMsg::DiagnosticsPlaybook { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: "Step 1: prune images".into(),
@@ -403,12 +403,12 @@ mod tests {
         let core = Rc::new(RefCell::new(AppCore::new()));
         let a = core.borrow_mut().start_diagnostics("id-a");
         let b = core.borrow_mut().start_diagnostics("id-b");
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-a".into(),
             run: a,
             text: "AAA".into(),
         });
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-b".into(),
             run: b,
             text: "BBB".into(),
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn an_error_phase_shows_in_the_status_row() {
         let (core, run) = core_with("id-web");
-        core.borrow_mut().apply(AppMsg::DiagnosticsError {
+        core.borrow_mut().apply(AppMsg::DiagnosticsError { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             message: "collect id-web: no such container".into(),
@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn panes_follow_a_resize() {
         let (core, run) = core_with("id-web");
-        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis {
+        core.borrow_mut().apply(AppMsg::DiagnosticsAnalysis { dgen: u64::MAX,
             id: "id-web".into(),
             run,
             text: "A".into(),

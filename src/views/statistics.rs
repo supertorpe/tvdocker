@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(r.cells[5], "4");
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(crate::core::AppMsg::Statistics(vec![entry()]));
+            .apply(crate::core::AppMsg::Statistics { dgen: u64::MAX, list: vec![entry()] });
         assert_eq!(
             sort_keys(&core.borrow()),
             vec![
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(r.cells[4], "3.0MB / 1.5MB");
         let core = Rc::new(RefCell::new(AppCore::new()));
         core.borrow_mut()
-            .apply(crate::core::AppMsg::Statistics(vec![s]));
+            .apply(crate::core::AppMsg::Statistics { dgen: u64::MAX, list: vec![s] });
         assert_eq!(
             sort_keys(&core.borrow())[3].1,
             vec![SortKey::Num(4_500_000.0)],

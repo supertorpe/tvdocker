@@ -48,7 +48,7 @@ fn start() -> (Program, HeadlessHandle, Rc<RefCell<AppCore>>, TaskRx) {
     // "F8 = Logs" (open_logs needs a cursor row).
     let h = common::app_start(|core| {
         core.borrow_mut()
-            .apply(AppMsg::Containers(vec![container("id-a", "webalpha")]));
+            .apply(AppMsg::Containers { dgen: u64::MAX, list: vec![container("id-a", "webalpha")] });
     });
     (h.program, h.screen, h.core, h.task_rx)
 }

@@ -78,7 +78,7 @@ impl SettingsWindow {
         if !saved {
             self.core
                 .borrow_mut()
-                .apply(AppMsg::TaskError("Settings could not be saved".into()));
+                .apply(AppMsg::TaskError { dgen: u64::MAX, message: "Settings could not be saved".into() });
             return;
         }
         // Re-read the file we just wrote: report a parse error, any override
@@ -95,8 +95,9 @@ impl SettingsWindow {
         problems.extend(cfg.validate_themes());
         let notes = crate::domain::config::keybinding_notes(&cfg.keybindings);
         let mut core = self.core.borrow_mut();
+        let dgen = core.daemon_gen;
         if let Some(err) = parse_err {
-            core.apply(AppMsg::TaskError(err));
+            core.apply(AppMsg::TaskError { dgen, message: err });
             return;
         }
         if !problems.is_empty() {
@@ -109,14 +110,14 @@ impl SettingsWindow {
                     .join("; ")
             )];
             parts.extend(notes);
-            core.apply(AppMsg::TaskError(parts.join("; ")));
+            core.apply(AppMsg::TaskError { dgen, message: parts.join("; ") });
         } else if !notes.is_empty() {
-            core.apply(AppMsg::Status(format!(
+            core.apply(AppMsg::Status { dgen, message: format!(
                 "Settings saved — {}",
                 notes.join("; ")
-            )));
+            ) });
         } else {
-            core.apply(AppMsg::Status("Settings saved".into()));
+            core.apply(AppMsg::Status { dgen, message: "Settings saved".into() });
         }
         drop(core);
         ctx.broadcast(crate::app::CMD_RELOAD_STATUS, None);

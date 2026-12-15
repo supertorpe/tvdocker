@@ -152,6 +152,8 @@ pub struct TvdockerDesktop {
     shell_prompt: Option<ShellPrompt>,
     /// In-flight run-form state (the shell-session pattern).
     run_session: Option<RunSession>,
+    /// Daemon picker selection captured from set_modal_data.
+    daemon_pick: Option<String>,
     /// ×N slots keyed by container id.
     details_slots: HashMap<String, Slot>,
     log_slots: HashMap<String, Slot>,
@@ -525,6 +527,114 @@ impl TvdockerDesktop {
         let vid = self.desktop.insert_and_focus(Box::new(win), ctx);
         let slot = self.layers_slots.entry(slot_key).or_insert_with(Slot::new);
         slot.record(vid);
+    }
+
+    /// Docker ▸ Daemon… : open the picker for the active daemon.
+    fn open_daemon_picker(&mut self, ctx: &mut Context) {
+        let Some(requester) = self.state().id() else {
+            return;
+        };
+        let docker_config_dir = crate::domain::docker::daemon::docker_config_dir();
+        let entries = crate::domain::docker::daemon::contexts_in(&docker_config_dir);
+        let current = self.core.borrow().daemon_label.clone();
+        let size = ctx.owner_size();
+        let desktop = Rect::new(0, 0, size.x, size.y);
+        let bounds = crate::views::daemon_picker::picker_rect(desktop);
+        let dialog = crate::views::daemon_picker::DaemonPickerDialog::new(bounds, entries, &current);
+        self.daemon_pick = None;
+        ctx.request_exec_view(
+            Box::new(dialog),
+            requester,
+            Some(crate::app::CMD_DAEMON_SUBMIT),
+        );
+    }
+
+    fn finish_daemon_picker(&mut self, ctx: &mut Context) {
+        let answer = self.modal_answer.take();
+        let pick = self.daemon_pick.take();
+        if answer != Some(tv::Command::OK) {
+            return;
+        }
+        let Some(pick) = pick else {
+            return;
+        };
+        if pick == self.core.borrow().daemon_label {
+            return;
+        }
+
+        let docker_config_dir = crate::domain::docker::daemon::docker_config_dir();
+        let entry = match crate::domain::docker::daemon::resolve_entry(&pick, &docker_config_dir) {
+            Ok(e) => e,
+            Err(err) => {
+                self.core.borrow_mut().last_error = Some(err);
+                return;
+            }
+        };
+
+        crate::domain::docker::client::set_active(entry.target.clone());
+
+        // (a) stop all log sessions before windows/core reset.
+        for buf in self.core.borrow().logs.values() {
+            buf.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        // (b) request_close daemon-bound windows and clear slot maps.
+        for slot in self.details_slots.values() {
+            if let Some(id) = slot.open_id() {
+                ctx.request_close(id);
+            }
+        }
+        self.details_slots.clear();
+
+        for slot in self.log_slots.values() {
+            if let Some(id) = slot.open_id() {
+                ctx.request_close(id);
+            }
+        }
+        self.log_slots.clear();
+
+        for slot in self.diagnostics_slots.values() {
+            if let Some(id) = slot.open_id() {
+                ctx.request_close(id);
+            }
+        }
+        self.diagnostics_slots.clear();
+
+        for slot in self.explorer_slots.values() {
+            if let Some(id) = slot.open_id() {
+                ctx.request_close(id);
+            }
+        }
+        self.explorer_slots.clear();
+
+        for slot in self.layers_slots.values() {
+            if let Some(id) = slot.open_id() {
+                ctx.request_close(id);
+            }
+        }
+        self.layers_slots.clear();
+
+        // Shells are nested: each ShellSet has multiple slots.
+        for set in self.shell_slots.values_mut() {
+            for slot in &set.slots {
+                if let Some(id) = slot.open_id() {
+                    ctx.request_close(id);
+                }
+            }
+        }
+        self.shell_slots.clear();
+
+        // (c) reset core state.
+        self.core.borrow_mut().reset_for_daemon(entry.name.clone());
+
+        let _ = self.actions.send(ActionReq::PollNow);
+
+        if let Err(e) = crate::domain::config::TvdockerConfig::set_daemon_in_file(
+            &crate::domain::config::TvdockerConfig::path(),
+            &entry.name,
+        ) {
+            self.core.borrow_mut().last_error = Some(format!("config save: {e}"));
+        }
     }
 
     /// Settings (settings): open the one window, or focus it when it
@@ -964,6 +1074,16 @@ impl View for TvdockerDesktop {
                 ev.clear();
                 return;
             }
+            if *cmd == crate::app::CMD_DAEMON {
+                self.open_daemon_picker(ctx);
+                ev.clear();
+                return;
+            }
+            if *cmd == crate::app::CMD_DAEMON_SUBMIT {
+                self.finish_daemon_picker(ctx);
+                ev.clear();
+                return;
+            }
             if *cmd == crate::app::CMD_SETTINGS {
                 self.open_settings(ctx);
                 ev.clear();
@@ -1025,28 +1145,32 @@ impl View for TvdockerDesktop {
         self.modal_answer = Some(cmd);
     }
 
-    /// The shell config dialog's record: the three field texts, in order
-    /// (Shell, User, Workdir). The pump delivers this BEFORE the close
-    /// command, so `finish_shell_config` sees the answered form.
+    /// Modal record delivery: shell config yields a List; daemon picker yields
+    /// a Text selection key. Delivered BEFORE the close command.
     fn set_modal_data(&mut self, data: tv::FieldValue) {
-        let tv::FieldValue::List(items) = data else {
-            return;
-        };
-        let Some(sess) = self.shell_session.as_mut() else {
-            return;
-        };
-        let mut texts = items.into_iter().filter_map(|v| match v {
-            tv::FieldValue::Text(t) => Some(t),
-            _ => None,
-        });
-        if let Some(shell) = texts.next() {
-            sess.form.shell = shell;
-        }
-        if let Some(user) = texts.next() {
-            sess.form.user = user;
-        }
-        if let Some(workdir) = texts.next() {
-            sess.form.workdir = workdir;
+        match data {
+            tv::FieldValue::Text(s) => {
+                self.daemon_pick = Some(s);
+            }
+            tv::FieldValue::List(items) => {
+                let Some(sess) = self.shell_session.as_mut() else {
+                    return;
+                };
+                let mut texts = items.into_iter().filter_map(|v| match v {
+                    tv::FieldValue::Text(t) => Some(t),
+                    _ => None,
+                });
+                if let Some(shell) = texts.next() {
+                    sess.form.shell = shell;
+                }
+                if let Some(user) = texts.next() {
+                    sess.form.user = user;
+                }
+                if let Some(workdir) = texts.next() {
+                    sess.form.workdir = workdir;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1092,6 +1216,7 @@ pub fn containers_desktop(
         shell_session: None,
         shell_prompt: None,
         run_session: None,
+        daemon_pick: None,
         details_slots: HashMap::new(),
         log_slots: HashMap::new(),
         diagnostics_slots: HashMap::new(),

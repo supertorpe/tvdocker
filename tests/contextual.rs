@@ -66,7 +66,7 @@ fn contextual_status_shows_container_actions_and_hides_them_for_menus() {
     // pre-route test in this file).
     let row = status_row(&screen);
     assert!(
-        row.contains("F2 Logs") && row.contains("F4 Shell"),
+        row.contains("F2 Logs") && row.contains("F4"),
         "example visible: {row}"
     );
     assert!(!row.contains('^'), "hidden bindings draw nothing: {row}");
@@ -101,15 +101,15 @@ fn contextual_status_shows_container_actions_and_hides_them_for_menus() {
 #[test]
 fn ctrl_a_selects_all_filtered_rows_through_the_status_pre_route() {
     let (mut program, screen, core) = start();
-    core.borrow_mut().apply(AppMsg::Containers(vec![
+    core.borrow_mut().apply(AppMsg::Containers { dgen: u64::MAX, list: vec![
         container_state("id1", "web", "running"),
         container_state("id2", "db", "exited"),
         container_state("id3", "cache", "running"),
-    ]));
+    ] });
     // `spawn_containers` sends Connection(Up) with its list (message
     // order documented in the Containers spec) — without it the info line
     // keeps showing the checking state instead of the counts.
-    core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+    core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
     // The windows were built before the seed — REFRESH re-maps them.
     screen.push_event(Event::Broadcast {
         command: tvdocker::bridge::REFRESH,

@@ -82,11 +82,11 @@ fn start() -> (
 #[test]
 fn two_resource_windows_keep_independent_filters() {
     let (mut program, screen, _clock, core) = start();
-    core.borrow_mut().apply(AppMsg::Connection(Connection::Up));
+    core.borrow_mut().apply(AppMsg::Connection { dgen: u64::MAX, state: Connection::Up });
     core.borrow_mut()
-        .apply(AppMsg::Images(vec![image("nginx"), image("redis")]));
+        .apply(AppMsg::Images { dgen: u64::MAX, list: vec![image("nginx"), image("redis")] });
     core.borrow_mut()
-        .apply(AppMsg::Volumes(vec![volume("backups"), volume("cache")]));
+        .apply(AppMsg::Volumes { dgen: u64::MAX, list: vec![volume("backups"), volume("cache")] });
     // The windows were built BEFORE the seed — REFRESH re-maps them.
     screen.push_event(tv::event::Event::Broadcast {
         command: tvdocker::bridge::REFRESH,

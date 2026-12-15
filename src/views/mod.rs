@@ -1,5 +1,6 @@
 //! Per-window views.
 pub mod containers;
+pub mod daemon_picker;
 pub mod desktop;
 pub mod details;
 pub mod diagnostics;
