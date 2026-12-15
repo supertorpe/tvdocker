@@ -57,11 +57,24 @@ pub fn connect() -> Result<Docker> {
 pub fn connect_to(target: &DaemonTarget) -> Result<Docker> {
     let docker = match target {
         DaemonTarget::LocalDefaults => Docker::connect_with_local_defaults()?,
-        DaemonTarget::Unix(path) => Docker::connect_with_unix(
-            path.to_string_lossy().as_ref(),
-            120,
-            bollard::API_DEFAULT_VERSION,
-        )?,
+        DaemonTarget::Unix(path) => {
+            #[cfg(unix)]
+            {
+                Docker::connect_with_unix(
+                    path.to_string_lossy().as_ref(),
+                    120,
+                    bollard::API_DEFAULT_VERSION,
+                )?
+            }
+            #[cfg(not(unix))]
+            {
+                Docker::connect_with_named_pipe(
+                    path.to_string_lossy().as_ref(),
+                    120,
+                    bollard::API_DEFAULT_VERSION,
+                )?
+            }
+        }
         DaemonTarget::Http(addr) => {
             Docker::connect_with_http(addr, 120, bollard::API_DEFAULT_VERSION)?
         }
