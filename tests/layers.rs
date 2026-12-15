@@ -237,7 +237,7 @@ fn ctrl_t_and_a_reshape_the_tree_through_the_real_key_path() {
     // The layer table holds the initial focus; two Downs land on layer 2.
     for _ in 0..2 {
         h.screen.push_key(Key::Down, KeyModifiers::default());
-        pump(&mut h.program, 2);
+        pump(&mut h.program, 4);
     }
     // Single at layer 2: the baseline (/a, /b) is Unmodified, only /c is Added.
     let text = screen_text(&h.screen);
@@ -251,7 +251,7 @@ fn ctrl_t_and_a_reshape_the_tree_through_the_real_key_path() {
     );
     // Ctrl+T → Aggregated (layer 0 vs the whole stack): /b becomes Added.
     h.screen.push_key(Key::Char('t'), ctrl());
-    pump(&mut h.program, 2);
+    pump(&mut h.program, 4);
     let text = screen_text(&h.screen);
     assert!(
         line_with(&text, "RUN apk add b").contains('+'),
@@ -262,7 +262,7 @@ fn ctrl_t_and_a_reshape_the_tree_through_the_real_key_path() {
     // permission string; the layer table has none, so the count is the
     // rendered tree-row count).
     h.screen.push_key(Key::Char('a'), KeyModifiers::default());
-    pump(&mut h.program, 2);
+    pump(&mut h.program, 4);
     let text = screen_text(&h.screen);
     assert!(
         !line_with(&text, "RUN apk add b").contains('+'),
@@ -275,7 +275,7 @@ fn ctrl_t_and_a_reshape_the_tree_through_the_real_key_path() {
     );
     // Both keys toggle back — a one-way toggle must fail here.
     h.screen.push_key(Key::Char('a'), KeyModifiers::default());
-    pump(&mut h.program, 2);
+    pump(&mut h.program, 4);
     let text = screen_text(&h.screen);
     assert_eq!(
         text.matches("-rw-r--r--").count(),
