@@ -1,6 +1,6 @@
 [package]
 name = "tvdocker"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Multi-window Docker TUI built on Turbo Vision (tvision-rs)"
 license = "MIT"
@@ -11,7 +11,7 @@ tv = { package = "tvision-rs", version = "0.18" }
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "io-util", "time"] }
-bollard = "0.18"
+bollard = { version = "0.18", features = ["ssl"] }
 ureq = { version = "3", features = ["json"] }
 futures-util = "0.3"
 vt100 = "0.16"
@@ -22,3 +22,10 @@ flate2 = "1"
 fuzzy-matcher = "0.3.7"
 chrono = "0.4"
 serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
