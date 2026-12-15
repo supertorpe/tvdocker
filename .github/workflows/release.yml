@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-*
           path: artifacts
@@ -48,7 +48,7 @@ jobs:
           cd artifacts
           find . -maxdepth 1 -type f -name "tvdocker_*" -exec sha256sum {} \; | tee SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS
           path: artifacts/SHA256SUMS.txt
@@ -59,17 +59,17 @@ jobs:
     needs: [build, checksums]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-*
           path: artifacts
           merge-multiple: true
 
       - name: Download checksums
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: SHA256SUMS
           path: artifacts

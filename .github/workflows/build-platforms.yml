@@ -107,7 +107,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         run: |
@@ -175,7 +175,7 @@ jobs:
           echo "ASSET=$ARCHIVE_NAME" >> $GITHUB_ENV
 
       - name: Upload release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-${{ matrix.target }}
           path: dist/${{ env.ASSET }}
@@ -186,16 +186,16 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download macOS build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-x86_64-apple-darwin
           path: artifacts/amd64
 
       - name: Download aarch64 build artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-aarch64-apple-darwin
           path: artifacts/arm64
@@ -233,7 +233,7 @@ jobs:
           cd ..
 
       - name: Upload universal macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-universal-apple-darwin
           path: dist/${{ env.PKG_NAME }}_${{ env.VERSION }}_universal-apple-darwin.tar.gz
